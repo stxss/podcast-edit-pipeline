@@ -15,12 +15,6 @@ def open_(v,n):
     for a,b in runs(v):
         if b-a<n: v[a:b]=False
     return v
-def vad(db):
-    thr=max(np.percentile(db,10)+15,np.percentile(db,95)-30)
-    v=db>thr; v=close(v,15); v=open_(v,8); return v,thr
-def words(n):
-    d=json.load(open(n+'_tr.json'))
-    return [{"w":w["word"],"s":w["start"],"e":w["end"],"g":gi} for gi,s in enumerate(d["segments"]) for w in s["words"]]
 def shift(arr, n, fill=-150.0):
     """A mic array -> reference time base. n = that mic's shift in samples/frames: >0 pads the start, <0 drops samples."""
     n = int(n)

@@ -1,5 +1,5 @@
 # Acoustic filler detector: voiced, steady-pitch sounds the transcript has no word for (um / uh / erm / mm).
-import json, wave, os, re
+import wave, os
 import numpy as np
 W = os.path.dirname(os.path.abspath(__file__))
 SR = 16000; HOP = 160; WIN = 640
@@ -7,11 +7,6 @@ SR = 16000; HOP = 160; WIN = 640
 def audio(name):
     w = wave.open(os.path.join(W, name + ".wav"))
     return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
-
-def features(x):
-    n = (len(x) - WIN) // HOP
-    outs = [_feat(x, i, min(n, i+20000)) for i in range(0, n, 20000)]
-    return tuple(np.concatenate([o[k] for o in outs]) for k in range(3))
 
 def _feat(x, i0, i1):
     n = i1 - i0

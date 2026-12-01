@@ -8,6 +8,7 @@ particular show lives in its **show profile**, a folder outside the repo:
 - `episodes/<EP>.json`: one config per episode (cuts, chapters, sync, ...)
 - `SHOW.md`: the show's own rules (style, cut habits, what the editor wants) - read it before any episode work
 - `EDITORIAL.md`: editorial targets for the `editorial` agent (cold open length, chapter count, shorts)
+- `WISHLIST.md`: the editor's running wishes for the tool and the show (optional); read at the start of every episode, done lines move to Done
 - `learnings.md`: measurements and history for that show; optional `premiere/` fallback step scripts
 
 Setup check: `python tq/doctor.py [EP]`. Per-machine paths live in the gitignored `local.json` (template `local.example.json`): `show_dir` (the default show

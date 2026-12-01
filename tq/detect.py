@@ -11,6 +11,10 @@
 #   fragment    a short run of hesitation words between two pauses, followed by the real start ("I And | to your point").
 #   restart     the same word(s) said twice with a pause between ("That ... That business").
 #   nonspeech   the active mic is loud but nobody says a word (cough, breath, click, laugh, noise).
+#   pause       the floor-holder pauses and the only things in the pause are an um/uh (whoever says it, also one the
+#               EDL skipped), an off-screen "yeah/right" or a noise: cut the whole pause (the editor takes the filler
+#               WITH its pause and cuts a backchannel pause instead of leaving a muted hole). Replaces the smaller
+#               filler / nonspeech candidates inside it.
 #   backchannel (mute) a speaker's isolated "yeah/right/hmm" or wordless mic noise while the other holds the floor.
 #   noise       (mute) a cough/breath/noise on the mic of a speaker who isn't talking; short+loud = pre-ticked.
 import json, os, sys, argparse
@@ -43,16 +47,15 @@ P = dict(  # tunables (seconds / dB)
     nm_speakers=None,           # speakers that get noise mutes; None = all
     nm_cough_db=15.0,           # noise mute this loud (dB over the mic threshold) and this short -> high (pre-ticked)
     nm_cough_max=1.2,
+    pz_min_gap=0.6, pz_max_gap=3.0,   # pause between two real words that can become a "pause" cut
+    pz_min_cut=0.30,                  # shorter than this is a micro-trim
+    pz_keep_after=0.10, pz_keep_before=0.08,   # left around the cut; build_edl's tail/head pacing refines it
+    pz_tick_noise=True,               # pre-tick pauses that only hold a noise (clean edges only)
+    pz_noise_db=10.0,                 # a wordless sound this far over a mic's threshold counts as something to remove
     edge_quiet_min=0.08,        # quieter gap than this at an edge -> "tight": never pre-ticked, the editor decides
     edge_quiet_floor=0.04,      # no quiet gap at all -> try a valley
     valley_db=18.0,             # a dip this far below the sound on both sides can take a (tight) cut edge; if the words run together there's no clean cut
 )
-
-def load_db(work, name):
-    import wave
-    w = wave.open(os.path.join(work, name + ".wav")); x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32)
-    h = 160; k = len(x) // h; r = np.sqrt((x[:k * h].reshape(k, h) ** 2).mean(1)) + 1e-3
-    return 20 * np.log10(r / 32768)
 
 def idx(t): return int(round(t / HOP))
 
@@ -64,8 +67,8 @@ class Ctx:
         import tqconfig
         self.S = tqconfig.speakers(cfg)
         self.audio = {s: TR.union([[a / FPS, b / FPS] for a, b in self.E["audio"][s]]) for s in self.S}
-        from vadlib import shift
-        self.db = {s: shift(load_db(W, s), idx(tqconfig.shift_s(cfg, s))) for s in self.S}
+        from vadlib import shift, load_db
+        self.db = {s: shift(load_db(os.path.join(W, s)), idx(tqconfig.shift_s(cfg, s))) for s in self.S}
         self.N = min(len(v) for v in self.db.values())
         self.thr = cfg["mic_threshold_db"]
         self.words = {s: [w for w in VB.load(cfg, s)] for s in self.S}
@@ -261,9 +264,41 @@ def det_backchannel(c, s):
         else: i += 1
     return out
 
+def det_pause(c):
+    """The pause between two real words when it holds a filler, an isolated backchannel or a noise."""
+    def isolated_bc(w):   # "yeah" with none of that speaker's real words within 1 s
+        if w["n"] not in BACKCH: return False
+        return not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[w["spk"]])
+    junk = []; real = []
+    for s in c.S:
+        seen = {(w["s"], w["e"]) for w in c.words[s]}
+        for w in c.raw[s]:
+            if w["fillers"] and not w["n"]: junk.append((w, "filler"))
+            elif isolated_bc(w): junk.append((w, "backchannel"))
+            elif w["n"] and (w["s"], w["e"]) in seen: real.append(w)      # bleed-filtered words only
+    real.sort(key=lambda w: w["s"]); out = []
+    ends = np.maximum.accumulate([w["e"] for w in real]) if real else []
+    for i in range(len(real) - 1):
+        A0 = float(ends[i]); B0 = real[i + 1]["s"]; gap = B0 - A0
+        if not (P["pz_min_gap"] <= gap <= P["pz_max_gap"]): continue
+        inside = [(w, k) for w, k in junk if w["s"] < B0 and w["e"] > A0 and w["s"] >= A0 - 0.05 and c.in_kept(w["s"], w["e"])]   # still in the edit
+        A = c.sound_span(real[i]["spk"], real[i]["s"], A0, back=0.0)[1] + P["pz_keep_after"]; B = B0 - P["pz_keep_before"]
+        if inside: A = max(A0, min(A, min(w["s"] for w, _ in inside)))     # a filler glued to the word: the cut starts at the filler
+        if B - A < P["pz_min_cut"] or not c.in_kept(A, B): continue
+        noise = max(c.peak(s, A, B) for s in c.S) >= P["pz_noise_db"]
+        if not inside and not noise: continue
+        kinds = sorted({k for _, k in inside}) or ["noise"]
+        txt = "pause %.1f s: " % gap + " ".join(w["raw"] for w, _ in sorted(inside, key=lambda q: q[0]["s"])) + ("" if inside else "noise")
+        out.append([A, B, real[i]["spk"], "pause", "(" + "+".join(kinds) + ") " + real[i]["raw"] + " | " + txt + " | " + real[i + 1]["raw"]])
+    return out
+
 def confidence(x):
     """high = pre-ticked in the review panel; medium/low = shown unticked. From hit rates measured against an editor's own pass."""
     k, d = x[3], x[1] - x[0]
+    if k == "pause" and "[no gap]" not in str(x[4]):
+        # measured against an editor's final timeline: 69% of these pauses were gone, with a filler/backchannel or only a noise
+        if "filler" in x[4].split(")")[0] or "backchannel" in x[4].split(")")[0]: return "high"
+        return "high" if P["pz_tick_noise"] and not str(x[4]).startswith("[tight edge]") else "medium"
     if str(x[4]).startswith("[tight edge]"): return "tight"
     if k == "filler": return "high" if d >= 0.7 else ("medium" if d >= 0.45 else "low")
     if "backchannel" in k.split("+"): return "high"     # also when merged with a noise next to it
@@ -286,9 +321,13 @@ def run(cfg):
         mutes += det_backchannel(c, s)
     ns_c, ns_m = det_nonspeech(c)
     cuts += ns_c; mutes += ns_m
+    pz = det_pause(c)
+    cuts = [x for x in cuts if not any(p[0] - 0.15 <= x[0] and x[1] <= p[1] + 0.15 for p in pz)] + pz   # the pause cut covers them
     ok = []
     for x in cuts:     # every cut edge must land in a real quiet gap (both mics), snapped to its middle
         (a2, qa), (b2, qb) = c.snap_edge(x[0]), c.snap_edge(x[1])
+        if x[3] == "pause" and (a2 is None or b2 is None):   # a pause cut is still offered when an edge has no gap: unticked
+            a2, qa = (x[0], 0.0) if a2 is None else (a2, qa); b2, qb = (x[1], 0.0) if b2 is None else (b2, qb); x = x[:4] + ["[no gap] " + x[4]]
         if a2 is None or b2 is None or b2 - a2 < 0.08: continue
         if x[3] != "nonspeech" and c.quiet[idx(a2):idx(b2)].all(): continue   # nothing audible left to remove
         y = [a2, b2] + x[2:]

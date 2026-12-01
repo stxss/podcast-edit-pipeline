@@ -72,6 +72,21 @@
   .sub .seg button { padding:2px 8px; font-size:12px; }
   .w.in.kept { text-decoration:none; background:rgba(48,164,108,.2); color:#bfe8d1; }
   .ebar select { background:#111316; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:3px; font:inherit; }
+  .sgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:12px; align-items:start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .card h3 { margin:0 0 8px; font-size:14px; } .card h3 small { color:var(--dim); font-weight:400; margin-left:6px; }
+  .srow { display:grid; grid-template-columns:minmax(0,1fr) 150px 74px 22px; gap:8px; align-items:center; padding:5px 0; }
+  .srow .lab { min-width:0; } .srow .lab .help { display:block; }
+  .srow input[type=range] { width:100%; accent-color:var(--accent); }
+  .srow input[type=number] { width:74px; text-align:right; font-variant-numeric:tabular-nums; }
+  .srow input[type=color] { width:74px; height:28px; padding:0; border:1px solid var(--line); border-radius:5px; background:#111316; }
+  .srow.mod .lab b { color:var(--accent); } .srow .rst { background:none; border:0; color:var(--dim); cursor:pointer; padding:0; font-size:15px; visibility:hidden; }
+  .srow.mod .rst { visibility:visible; }
+  .acts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0 0; }
+  .acts .warn { color:var(--mute); font-size:12px; flex-basis:100%; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .joblog { margin-top:10px; background:#111316; border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:12px/1.5 ui-monospace, Consolas, monospace; white-space:pre-wrap; overflow-wrap:anywhere; max-height:320px; overflow:auto; }
+  .joblog .ok { color:#8fd6ad; } .joblog .bad { color:#ff9a9e; } .joblog .run { color:var(--mute); }
   @media (max-width:700px) { .row { grid-template-columns:1fr; } .ctrl { align-items:flex-start; flex-direction:row; flex-wrap:wrap; } }
 </style>
 </head>
@@ -80,7 +95,7 @@
   <h1 id="title">TQ review</h1>
   <div class="tabs" id="tabs">
     <button data-tab="cuts" class="on">Cuts</button><button data-tab="cold">Cold open</button>
-    <button data-tab="chapters">Chapters</button><button data-tab="shorts">Shorts</button>
+    <button data-tab="chapters">Chapters</button><button data-tab="shorts">Shorts</button><button data-tab="settings">Settings</button><button data-tab="youtube">YouTube</button>
   </div>
   <span class="spacer"></span>
   <span id="status">loading...</span>
@@ -100,13 +115,15 @@
       <label><input type="checkbox" id="editedOnly"> edited only</label>
     </div>
     <div class="summary" id="summary"></div>
-    <div class="help"><kbd>J</kbd>/<kbd>K</kbd> next/prev &nbsp; <kbd>Space</kbd> play edited &nbsp; <kbd>O</kbd> play original &nbsp; <kbd>X</kbd> toggle &nbsp; <kbd>E</kbd> edit edges &nbsp; <kbd>Ctrl+S</kbd> save<br>
-      Editor open: <kbd>Space</kbd> play the join · <kbd>L</kbd> loop it · <kbd>←</kbd>/<kbd>→</kbd> end ±1 frame · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame · <kbd>+</kbd>/<kbd>-</kbd> zoom · <kbd>Tab</kbd> next cut in the row · <kbd>C</kbd>/<kbd>M</kbd> draw another cut/mute · <kbd>Del</kbd> delete one of yours</div>
+    <div class="help"><kbd>J</kbd>/<kbd>K</kbd> next/prev &nbsp; <kbd>Space</kbd> play / pause &nbsp; <kbd>O</kbd> play original &nbsp; <kbd>X</kbd> toggle &nbsp; <kbd>E</kbd> edit edges &nbsp; <kbd>R</kbd> reset the row &nbsp; <kbd>Ctrl+S</kbd> save<br>
+      Editor open: <kbd>Space</kbd> play / pause (resumes where it stopped; click the waveform to play from there) · <kbd>L</kbd> loop it · <kbd>←</kbd>/<kbd>→</kbd> end ±1 frame · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame · <kbd>+</kbd>/<kbd>-</kbd> zoom · <kbd>[</kbd>/<kbd>]</kbd> scroll · <kbd>Tab</kbd> next cut in the row · <kbd>C</kbd>/<kbd>M</kbd> draw another cut/mute · <kbd>Del</kbd> delete one of yours</div>
     <div id="list"></div>
   </section>
   <section id="cold" hidden></section>
   <section id="chapters" hidden></section>
   <section id="shorts" hidden></section>
+  <section id="settings" hidden></section>
+  <section id="youtube" hidden></section>
 </main>
 <audio id="player"></audio>
 <script>
@@ -122,7 +139,15 @@ const parseT = (v) => { v = String(v).trim(); if (v.includes(":")) { const [m, s
 const PAD = 2.5;
 
 function setDirty(d) { dirty = d; $("#status").textContent = d ? "unsaved changes" : (D.saved_at ? `saved ${D.saved_at}` : "nothing saved yet"); }
-function play(url) { if (typeof PL !== "undefined") { PL.loop = null; PL.loopId = null; PL.stop(); } player.src = url; player.play(); }
+function play(url, owner) { if (typeof PL !== "undefined") { PL.loop = null; PL.loopId = null; PL.stop(); } player.src = url; player._owner = owner || null; player.play(); }
+// Space = play / pause. Paused editor playback resumes where it stopped; the row player resumes its clip.
+const pausedAt = {};
+function anyPlaying() { return !player.paused || (typeof PL !== "undefined" && !!PL.map); }
+function pauseAll() {
+  if (!player.paused) player.pause();
+  if (PL.map) { const h = PL.head(); if (h != null && PL.owner) pausedAt[PL.owner] = h; }
+  PL.loop = null; PL.loopId = null; PL.stop();
+}
 const edges = (it) => [it.a2 ?? it.a, it.b2 ?? it.b];
 const isEdited = (it) => it.a2 != null;
 const isCut = (it) => it.decision === "cut";
@@ -138,7 +163,7 @@ function grpParams(grp) {
 const span = (grp) => [Math.min(...grp.map(it => edges(it)[0])), Math.max(...grp.map(it => edges(it)[1]))];
 function playGroup(grp, edited) {
   const [a, b] = span(grp);
-  play(`/audio?a=${a - PAD}&b=${b + PAD}` + (edited ? grpParams(grp) : ""));
+  play(`/audio?a=${a - PAD}&b=${b + PAD}` + (edited ? grpParams(grp) : ""), gid(grp) + (edited ? ":e" : ":o"));
 }
 const isMuteKind = (it) => it.group === "mute" || (it.group === "user" && it.kind === "mute");
 function options(it) { return isMuteKind(it) ? ["mute", "keep"] : ["cut", "keep"]; }
@@ -221,7 +246,19 @@ function ctxOf(grp) {   // context words of the whole group; a word is struck if
   const ws = [...m.values()].sort((a, b) => a.t - b.t);
   return ws.map(w => `<span class="w${w.in ? " in" : ""}${w.in && !w.on ? " kept" : ""}" style="color:${w.spk ? COL(w.spk) : "inherit"}" title="${w.spk} ${w.t}">${esc(w.w)}</span>`).join("");
 }
-function segBtns(it) { return `<div class="seg" data-id="${esc(it.id)}">${options(it).map(o => `<button data-o="${o}" class="${o}${it.decision === o ? " on" : ""}">${o}</button>`).join("")}${it.group === "user" ? `<button data-o="del" title="delete this section (Del in the editor)">✕</button>` : ""}</div>`; }
+function segBtns(it) { return `<div class="seg" data-id="${esc(it.id)}">${options(it).map(o => `<button data-o="${o}" class="${o}${it.decision === o ? " on" : ""}">${o}</button>`).join("")}${it.group === "user" ? `<button data-o="del" title="delete this section (Del in the editor)">✕</button>` : changed(it) ? `<button data-o="reset" title="reset: default decision, original edges, default fade">↺</button>` : ""}</div>`; }
+const changed = (it) => it.group !== "user" && (it.decision !== it.default || isEdited(it) || it.fade != null);
+function resetItem(it) {
+  if (it.group === "user") return;
+  const hadEdges = isEdited(it);
+  it.decision = it.default; delete it.a2; delete it.b2; delete it.fade; delete it.check; setDirty(true);
+  if (hadEdges) recheckOrig(it);
+}
+async function recheckOrig(it) {   // context words for the original edges again
+  const r = await fetch(`/check?a=${it.a}&b=${it.b}`).then(r => r.json()); it.ctx = r.ctx;
+  if (rowEls[it.id]) fillRow(rowEls[it.id]); updateSummary();
+}
+function resetGroup(grp) { grp.forEach(resetItem); const row = rowEls[grp[0].id]; if (row) fillRow(row); updateSummary(); }
 function delUser(it) { const i = D.items.indexOf(it); if (i >= 0) D.items.splice(i, 1); setDirty(true); renderCuts(); }
 function fillRow(row) {
   const k = row._k, grp = row._grp, ed = row.querySelector(".editor"), one = grp.length === 1, it = grp[0];
@@ -237,14 +274,15 @@ function fillRow(row) {
     <div>${one ? `<div class="what">${whatOf(it)}</div>${failOf(it)}` : ""}<div class="ctx">…${ctxOf(grp)}…</div>${subs}
       ${grp.filter(x => x.note && x.group === "edl").map(x => `<div class="note">${esc(x.note)}</div>`).join("")}</div>
     <div class="ctrl">${one ? segBtns(it) : ""}
-      <div class="play"><button class="btn" data-p="orig" title="O">▶ original</button><button class="btn" data-p="edit" title="Space">▶ edited</button><button class="btn" data-p="ed" title="E">${openId === gid(grp) ? "close" : "edit"}</button></div></div>`;
+      <div class="play"><button class="btn" data-p="orig" title="O">▶ original</button><button class="btn" data-p="edit" title="Space">▶ edited</button><button class="btn" data-p="ed" title="E">${openId === gid(grp) ? "close" : "edit"}</button>${grp.some(changed) ? `<button class="btn" data-p="reset" title="R: everything in this row back to the default (decision, edges, fade)">↺ reset</button>` : ""}</div></div>`;
   row.querySelectorAll(".seg").forEach(sg => {
     const x = grp.find(y => y.id === sg.dataset.id);
-    sg.querySelectorAll("button").forEach(bt => bt.onclick = () => { if (bt.dataset.o === "del") return delUser(x); x.decision = bt.dataset.o; sel = k; setDirty(true); fillRow(row); markSel(); updateSummary(); });
+    sg.querySelectorAll("button").forEach(bt => bt.onclick = () => { if (bt.dataset.o === "del") return delUser(x); if (bt.dataset.o === "reset") { resetItem(x); fillRow(row); updateSummary(); return; } x.decision = bt.dataset.o; sel = k; setDirty(true); fillRow(row); markSel(); updateSummary(); });
   });
   row.querySelector('[data-p="orig"]').onclick = () => { sel = k; playGroup(grp, false); markSel(); };
   row.querySelector('[data-p="edit"]').onclick = () => { sel = k; playGroup(grp, true); markSel(); };
   row.querySelector('[data-p="ed"]').onclick = () => { sel = k; toggleEditor(grp); };
+  const rb = row.querySelector('[data-p="reset"]'); if (rb) rb.onclick = () => { sel = k; resetGroup(grp); if (row.querySelector(".editor") && row.querySelector(".editor")._refresh) row.querySelector(".editor")._refresh(); };
   if (ed) { row.appendChild(ed); if (ed._refresh) ed._refresh(); }
 }
 function markSel() { [...document.querySelectorAll("#list .row")].forEach((r, k) => r.classList.toggle("sel", k === sel)); }
@@ -254,7 +292,8 @@ function markSel() { [...document.querySelectorAll("#list .row")].forEach((r, k)
 // Playback runs in the browser (Web Audio), so edits are heard instantly; the join can loop while you move edges.
 // Each join is previewed with the cut's fade: a Constant Power crossfade of N frames centred on the edit, like Premiere.
 let openId = null, edKey = null; const waveCache = {}, rowEls = {}, editorView = {}, editorAct = {};
-const FR = 30, snap = t => Math.round(t * FR) / FR, LOAD = 4.0, JOIN = 0.7;
+const FR = 30, snap = t => Math.round(t * FR) / FR, LOAD = 6.0, JOIN = 0.7;
+const MIN_SPAN = 0.03, MAX_SPAN = 180;   // editor view: ~1 frame .. 3 min; audio beyond what is loaded is fetched on demand
 const fmtMs = (t) => { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(3).padStart(6, "0")}`; };
 let AC = null;
 const PL = { nodes: [], map: null, end: 0, loop: null, loopId: null, owner: null, tm: null,
@@ -267,15 +306,19 @@ function toggleEditor(grp) {
   openId = openId === gid(grp) ? null : gid(grp); renderCuts();
   const r = $("#list .row.sel"); if (r) r.scrollIntoView({ block: "nearest" });
 }
-async function getWave(grp) {
-  const key = gid(grp), [ca, cb] = span(grp), w = waveCache[key];
-  if (w && w.a <= ca - 1 && w.b >= cb + 1) return w;
-  const a = Math.max(0, Math.min(ca, ...grp.map(x => x.a)) - LOAD), b = Math.max(cb, ...grp.map(x => x.b)) + LOAD;
+async function loadRange(a, b) {
+  a = Math.max(0, a);
   const W = await fetch(`/wave?a=${a}&b=${b}`).then(r => r.json());
   AC = AC || new AudioContext();
   const get = async spk => AC.decodeAudioData(await fetch(`/audio?a=${a}&b=${b}&solo=${spk}`).then(r => r.arrayBuffer()));
   W.buf = {}; for (const s of SPK()) W.buf[s] = await get(s);
-  return waveCache[key] = W;
+  return W;
+}
+async function getWave(grp) {
+  const key = gid(grp), [ca, cb] = span(grp), w = waveCache[key];
+  if (w && w.a <= ca - 1 && w.b >= cb + 1) return w;
+  const a = Math.max(0, Math.min(ca, ...grp.map(x => x.a)) - LOAD), b = Math.max(cb, ...grp.map(x => x.b)) + LOAD;
+  return waveCache[key] = await loadRange(a, b);
 }
 async function recheck(it) {
   const [a, b] = edges(it);
@@ -332,6 +375,7 @@ function mountEditor(grp, row) {
       <span class="grp"><button class="btn" data-z="in" title="+">＋</button><button class="btn" data-z="out" title="-">－</button><button class="btn" data-z="fit">fit</button></span>
       <span class="grp">add <button class="btn" data-add="cut" title="C, or Shift+drag: draw another cut on the waveform">＋ cut</button><button class="btn" data-add="mute" title="M: draw a mute (silences the louder mic there)">＋ mute</button></span>
       ${grp.length > 1 ? `<button class="btn" data-x="merge" title="one cut from the first start to the last end">merge into one cut</button>` : ""}
+      <button class="btn" data-x="reset" title="reset the selected section: default decision, original edges, default fade">↺ reset</button>
       <span class="act-btn"></span>
       <span class="hover"></span></div>
     <div class="chk"></div>
@@ -356,11 +400,23 @@ function mountEditor(grp, row) {
       (c.warn.length ? `<span class="bad">· ${esc(c.warn.join(" · "))}</span>` : `<span class="ok">· clean: no word cut, both edges quiet</span>`);
     $('[data-x="loop"]', box).classList.toggle("on", !!PL.loop && PL.loopId === gid(grp));
     const ab = $(".act-btn", box); ab.innerHTML = grp.length > 1 ? segBtns(it) : "";
-    const sg = $(".seg", ab); if (sg) sg.querySelectorAll("button").forEach(bt => bt.onclick = () => { if (bt.dataset.o === "del") return delUser(it); it.decision = bt.dataset.o; setDirty(true); fillRow(row); updateSummary(); edgesChanged(); });
+    const sg = $(".seg", ab); if (sg) sg.querySelectorAll("button").forEach(bt => bt.onclick = () => { if (bt.dataset.o === "del") return delUser(it); if (bt.dataset.o === "reset") { resetItem(it); fillRow(row); updateSummary(); edgesChanged(); return; } it.decision = bt.dataset.o; setDirty(true); fillRow(row); updateSummary(); edgesChanged(); });
   };
   box._refresh = showChk; showChk();
   const fit = () => { const [ca, cb] = span(grp), half = Math.max(0.6, (cb - ca) / 2 + 0.45), m = (ca + cb) / 2; V = clampV(m - half, m + half); };
   const clampV = (a, b) => { const s = Math.min(b - a, W.b - W.a); if (a < W.a) { a = W.a; b = a + s; } if (b > W.b) { b = W.b; a = b - s; } return [a, b]; };
+  let loading = false, wantV = null;
+  const want = (a, b) => {   // ask for a view; if it runs past the loaded audio, load more (keeps the view, redraws when ready)
+    wantV = [a, b];
+    if (!loading && ((a < W.a - 0.01 && W.a > 0) || b > W.b + 0.01)) {
+      loading = true; hov.textContent = "loading more audio...";
+      let na = Math.max(0, Math.min(W.a, a) - 8), nb = Math.max(W.b, b) + 8;
+      if (nb - na > MAX_SPAN + 20) { const m = (a + b) / 2; na = Math.max(0, m - (MAX_SPAN + 20) / 2); nb = na + MAX_SPAN + 20; }
+      loadRange(na, nb).then(w => { W = w; waveCache[gid(grp)] = w; loading = false; hov.textContent = ""; V = clampV(...wantV); req(); })
+        .catch(() => { loading = false; hov.textContent = "could not load more audio"; });
+    }
+    return clampV(a, b);
+  };
   const req = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
   const draw = () => {
     if (!W || !V) return;
@@ -454,9 +510,9 @@ function mountEditor(grp, row) {
   const edgesChanged = () => { showChk(); req(); if (PL.loop && PL.loopId === gid(grp)) { clearTimeout(restartT); restartT = setTimeout(playJoin, 120); } };
   cv.onwheel = (e) => {
     if (!W) return; e.preventDefault();
-    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const d = (V[1] - V[0]) * (e.deltaX || e.deltaY) / 600; V = clampV(V[0] + d, V[1] + d); req(); return; }
-    const t = tAt(e), k = Math.exp(e.deltaY * 0.0015), s = Math.min(W.b - W.a, Math.max(0.15, (V[1] - V[0]) * k));
-    const f = (t - V[0]) / (V[1] - V[0]); V = clampV(t - f * s, t - f * s + s); req();
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const d = (V[1] - V[0]) * (e.deltaX || e.deltaY) / 600; V = want(V[0] + d, V[1] + d); req(); return; }
+    const t = tAt(e), k = Math.exp(e.deltaY * 0.0015), s = Math.min(MAX_SPAN, Math.max(MIN_SPAN, (V[1] - V[0]) * k));
+    const f = (t - V[0]) / (V[1] - V[0]); V = want(t - f * s, t - f * s + s); req();
   };
   cv.onpointerdown = (e) => {
     if (!W) return; const n = near(e);
@@ -475,7 +531,7 @@ function mountEditor(grp, row) {
     else if (drag === "new") sel_[1] = snap(t);
     else if (drag && drag.pan != null) {
       const dx = e.clientX - drag.pan; if (Math.abs(dx) > 3) drag.moved = true;
-      if (drag.moved) { const d = -dx / rect().width * (drag.v[1] - drag.v[0]); V = clampV(drag.v[0] + d, drag.v[1] + d); }
+      if (drag.moved) { const d = -dx / rect().width * (drag.v[1] - drag.v[0]); V = want(drag.v[0] + d, drag.v[1] + d); }
     }
     req();
   };
@@ -486,7 +542,7 @@ function mountEditor(grp, row) {
       if (d.moved) return;
       const hit = grp.findIndex(it => { const [a, b] = edges(it); return d.t >= a && d.t <= b; });
       if (hit >= 0 && hit !== act && grp.length > 1) { act = hit; showChk(); req(); return; }
-      playFrom(d.t); return;
+      delete pausedAt[gid(grp)]; playFrom(d.t); return;
     }
     if (d === "new") {
       const [p, q] = sel_; sel_ = null; req();
@@ -510,13 +566,15 @@ function mountEditor(grp, row) {
     const step = (t) => { const f = t * FR; return (Math.abs(f - Math.round(f)) < 1e-6 ? Math.round(f) + d : d > 0 ? Math.ceil(f) : Math.floor(f)) / FR; };
     if (which === "a" ? setEdges(it, step(a), b) : setEdges(it, a, step(b))) edgesChanged();
     clearTimeout(nudge.t); nudge.t = setTimeout(() => recheck(it), 300); };
-  const zoom = (k) => { const m = (V[0] + V[1]) / 2, half = Math.min(W.b - W.a, Math.max(0.15, (V[1] - V[0]) * k)) / 2; V = clampV(m - half, m + half); req(); };
+  const zoom = (k) => { const m = (V[0] + V[1]) / 2, half = Math.min(MAX_SPAN, Math.max(MIN_SPAN, (V[1] - V[0]) * k)) / 2; V = want(m - half, m + half); req(); };
+  const pan = (k) => { const d = (V[1] - V[0]) * k; V = want(V[0] + d, V[1] + d); req(); };
   box.querySelectorAll("[data-n]").forEach(bt => bt.onclick = () => nudge(bt.dataset.n[0], bt.dataset.n[1] === "+" ? 1 : -1));
   fsel.onchange = () => { const it = A(), v = +fsel.value; if (v === 2) delete it.fade; else it.fade = v; setDirty(true); fillRow(row); edgesChanged(); };
   box.querySelectorAll("[data-add]").forEach(bt => bt.onclick = () => setArm(bt.dataset.add));
   box.querySelector('[data-z="in"]').onclick = () => zoom(0.6);
   box.querySelector('[data-z="out"]').onclick = () => zoom(1 / 0.6);
   box.querySelector('[data-z="fit"]').onclick = () => { fit(); req(); };
+  box.querySelector('[data-x="reset"]').onclick = () => { const it = A(); if (it.group === "user") return; resetItem(it); fillRow(row); updateSummary(); edgesChanged(); };
   box.querySelector('[data-x="join"]').onclick = playJoin;
   box.querySelector('[data-x="loop"]').onclick = toggleLoop;
   box.querySelector('[data-x="edit"]').onclick = playEdited;
@@ -535,13 +593,15 @@ function mountEditor(grp, row) {
   };
   edKey = (e) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") { nudge(e.shiftKey ? "a" : "b", e.key === "ArrowRight" ? 1 : -1); return true; }
-    if (e.key === " ") { playJoin(); return true; }
+    if (e.key === " ") { if (anyPlaying()) pauseAll(); else if (pausedAt[gid(grp)] != null) { const t = pausedAt[gid(grp)]; delete pausedAt[gid(grp)]; playFrom(t); } else playEdited(); showChk(); return true; }
     if (e.key === "l") { toggleLoop(); return true; }
     if (e.key === "Tab" && grp.length > 1) { act = (act + (e.shiftKey ? grp.length - 1 : 1)) % grp.length; showChk(); req(); return true; }
     if (e.key === "c") { setArm("cut"); return true; }
     if (e.key === "m") { setArm("mute"); return true; }
     if ((e.key === "Delete" || e.key === "Backspace") && A().group === "user") { delUser(A()); return true; }
     if (e.key === "Escape" && arm) { setArm(null); return true; }
+    if (e.key === "[") { pan(-0.25); return true; }
+    if (e.key === "]") { pan(0.25); return true; }
     if (e.key === "+" || e.key === "=") { zoom(0.6); return true; }
     if (e.key === "-") { zoom(1 / 0.6); return true; }
     return false;
@@ -553,7 +613,7 @@ function mountEditor(grp, row) {
 function renderTable(id, rows, cols, onPlay, addRow) {
   const sec = $("#" + id);
   sec.innerHTML = `<table><thead><tr>${cols.map(c => `<th>${c.h}</th>`).join("")}<th></th></tr></thead><tbody></tbody></table>
-    <p><button class="btn" id="${id}-add">+ add</button></p>`;
+    <p><button class="btn" id="${id}-add">+ add</button> <button class="btn" id="${id}-reset" title="back to what was loaded (last save)">↺ reset</button></p>`;
   const tb = $("tbody", sec);
   rows.forEach((r, k) => {
     const tr = document.createElement("tr");
@@ -565,7 +625,10 @@ function renderTable(id, rows, cols, onPlay, addRow) {
     tb.appendChild(tr);
   });
   $(`#${id}-add`).onclick = () => { rows.push(addRow()); setDirty(true); renderAll(); };
+  const key = { chapters: "chapters", shorts: "shorts", cold: "cold_open" }[id];
+  $(`#${id}-reset`).onclick = () => { D[key] = JSON.parse(JSON.stringify(D0[key])); setDirty(true); renderAll(); };
 }
+let D0 = null;   // chapters / shorts / cold open as loaded, for the reset buttons
 const tIn = (k, v) => `<input class="num" type="text" data-k="${k}" value="${fmt(v)}">`;
 const txt = (k, v) => `<input type="text" data-k="${k}" value="${String(v).replace(/"/g, "&quot;")}">`;
 function renderAll() {
@@ -590,6 +653,17 @@ function renderAll() {
   p.innerHTML = `Total ${total.toFixed(2)} s (target 8-11 s). <button class="btn" id="coldAll">▶ play whole cold open</button>`;
   $("#cold").prepend(p);
   $("#coldAll").onclick = () => play(`/audio_segs?segs=${D.cold_open.map(r => `${r[0] / 30},${r[1] / 30}`).join(";")}`);
+  const opts = D.cold_open_options || [];
+  const box = document.createElement("div");
+  const same = (o) => JSON.stringify(o.segs) === JSON.stringify(D.cold_open);
+  box.innerHTML = `<h3 style="margin-top:22px">Alternatives (${opts.length})</h3>` + (opts.length ? "" : `<p class="help">None yet: the editorial pass writes them into the episode config as cold_open_options.</p>`) +
+    opts.map((o, k) => { const len = o.segs.reduce((t, r) => t + (r[1] - r[0]) / 30, 0);
+      return `<div class="row${same(o) ? " sel" : ""}" style="grid-template-columns:1fr auto"><div><b>${esc(o.title || "option " + (k + 1))}</b> · ${len.toFixed(1)} s · ${o.segs.length} piece${o.segs.length > 1 ? "s" : ""} · ${o.segs.map(r => fmt(r[0] / 30)).join(" + ")}
+        ${o.text ? `<div class="ctx">“${esc(o.text)}”</div>` : ""}${o.why ? `<div class="note">${esc(o.why)}</div>` : ""}</div>
+        <div class="ctrl"><button class="btn" data-co-play="${k}">▶ play</button><button class="btn primary" data-co-use="${k}">${same(o) ? "in use" : "use this"}</button></div></div>`; }).join("");
+  $("#cold").appendChild(box);
+  box.querySelectorAll("[data-co-play]").forEach(b => b.onclick = () => { const o = opts[+b.dataset.coPlay]; play(`/audio_segs?segs=${o.segs.map(r => `${r[0] / 30},${r[1] / 30}`).join(";")}`); });
+  box.querySelectorAll("[data-co-use]").forEach(b => b.onclick = () => { const o = opts[+b.dataset.coUse]; D.cold_open = JSON.parse(JSON.stringify(o.segs)); setDirty(true); renderAll(); });
 }
 
 async function save() {
@@ -604,28 +678,169 @@ async function save() {
   $("#status").textContent = `saved ${r.saved_at} · ${r.changed_from_default} changed from default · ${r.edited} edited · ${r.user_cuts} your cuts` + (r.config_changed.length ? ` · config: ${r.config_changed.join(", ")}` : "");
 }
 
+// ---------------------------------------------------------------- YouTube tab: chapter lines from the Premiere markers
+let ytText = null, ytBusy = false;
+async function ytLoad() {
+  if (ytBusy) return; ytBusy = true;
+  try {
+    const r = await fetch("/youtube").then(r => r.json());
+    const changed = ytText !== null && r.text !== ytText; ytText = r.text;
+    $("#ytText").value = r.text; $("#ytText").rows = Math.max(6, r.text.split("\n").length + 1);
+    $("#ytInfo").textContent = (r.source === "premiere" ? `From the markers of "${r.sequence}" in Premiere` : r.source === "saved" ? `Premiere is not connected: this is the list last read from it (${r.saved_at})` : `Premiere is not connected and no list was read from it yet: from the cut list, without your own cuts`) +
+      ` · ${r.count} chapters · checked ${r.at}` + (changed ? " · updated just now" : "");
+    $("#ytInfo").style.color = r.source === "premiere" ? "" : "var(--mute)";
+  } catch (e) { $("#ytInfo").textContent = "could not read the chapters: " + e; }
+  ytBusy = false;
+}
+function ytShow(on) {
+  if (!on) return;
+  const el = $("#youtube");
+  if (!el.dataset.built) {
+    el.dataset.built = 1;
+    el.innerHTML = `<div class="card" style="max-width:820px"><h3>YouTube chapters<small>read from the timeline when you open this tab or press Refresh now</small></h3>
+      <textarea id="ytText" readonly spellcheck="false" style="width:100%;box-sizing:border-box;background:#111316;color:inherit;border:1px solid var(--line);border-radius:6px;padding:10px 12px;font:14px/1.6 ui-monospace,Consolas,monospace;resize:vertical"></textarea>
+      <div class="acts"><button class="btn primary" id="ytCopy">Copy</button><button class="btn" id="ytRefresh">Refresh now</button><span class="help" id="ytInfo"></span></div>
+      <div class="help" style="margin-top:8px">One line per chapter marker (plain markers; SHORT and COLD OPEN ranges are left out). After moving or renaming a marker in Premiere, press Refresh now. Click the text to select it all.</div></div>`;
+    $("#ytText").onclick = e => e.target.select();
+    $("#ytRefresh").onclick = ytLoad;
+    $("#ytCopy").onclick = async () => {
+      const t = $("#ytText"); let ok = true;
+      try { await navigator.clipboard.writeText(t.value); } catch (e) { t.select(); ok = document.execCommand("copy"); }
+      $("#ytCopy").textContent = ok ? "Copied" : "Press Ctrl+C"; setTimeout(() => $("#ytCopy").textContent = "Copy", 1500);
+    };
+  }
+  ytLoad();
+}
+
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
-  ["cuts", "cold", "chapters", "shorts"].forEach(id => $("#" + id).hidden = id !== b.dataset.tab);
+  ["cuts", "cold", "chapters", "shorts", "settings", "youtube"].forEach(id => $("#" + id).hidden = id !== b.dataset.tab);
+  if (b.dataset.tab === "settings") loadSettings();
+  ytShow(b.dataset.tab === "youtube");
 });
+fetch("/panels").then(r => r.json()).then(ps => ps.forEach(p => {   // extra panels served on this port (local.json "panels")
+  const b = document.createElement("button"); b.textContent = p.title + " \u2197"; b.title = "Opens in a new tab";
+  b.onclick = () => window.open("/" + p.name + "/", "_blank"); $("#tabs").append(b);
+})).catch(() => {});
 document.querySelectorAll(".filters input, .filters select").forEach(x => x.onchange = () => { sel = 0; renderCuts(); });
 $("#save").onclick = save;
+const spaceOnButton = (e) => { if (e.key === " " && e.target && e.target.tagName === "BUTTON") { e.preventDefault(); } };
+document.addEventListener("keyup", spaceOnButton, true);
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("button"); if (b) setTimeout(() => b.blur(), 0); }, true);
 document.addEventListener("keydown", e => {
+  if (e.key === " " && e.target && e.target.tagName === "BUTTON") e.target.blur();
   if (e.ctrlKey && e.key === "s") { e.preventDefault(); save(); return; }
   if ($("#cuts").hidden || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   const grp = GROUPS[sel]; if (!grp) return;
   if (openId === gid(grp) && edKey && edKey(e)) { e.preventDefault(); return; }
   if (e.key === "j") { sel = Math.min(GROUPS.length - 1, sel + 1); markSel(); $("#list .row.sel").scrollIntoView({ block: "center" }); }
   else if (e.key === "k") { sel = Math.max(0, sel - 1); markSel(); $("#list .row.sel").scrollIntoView({ block: "center" }); }
-  else if (e.key === " ") { e.preventDefault(); playGroup(grp, true); }
+  else if (e.key === " ") { e.preventDefault();
+    if (anyPlaying()) pauseAll();
+    else if (player.src && player._owner === gid(grp) + ":e" && player.currentTime > 0 && !player.ended) player.play();
+    else playGroup(grp, true); }
   else if (e.key === "o") playGroup(grp, false);
   else if (e.key === "e") toggleEditor(grp);
+  else if (e.key === "r") resetGroup(grp);
   else if (e.key === "x") {   // toggles the whole row: all on -> all keep, otherwise all on
     const allOn = grp.every(x => x.decision !== "keep");
     grp.forEach(x => x.decision = allOn ? "keep" : options(x)[0]); setDirty(true); fillRow(rowEls[grp[0].id]); updateSummary(); }
 });
-window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
-fetch("/data").then(r => r.json()).then(d => { D = d; $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); });
+// ---------------------------------------------------------------- Settings tab
+let ST = null, ST0 = null, jobTimer = null;
+function settingsValues() { const v = {}; ST.groups.forEach(g => g.items.forEach(i => v[i.id] = i.value)); return v; }
+function settingsLook() { const l = {}; ST.speakers.forEach(s => l[s.id] = s.values); return l; }
+function settingsDirty() { return !!ST && JSON.stringify([settingsValues(), settingsLook(), ST.target]) !== ST0; }
+function sliderRow(o, get, set, saved) {
+  const row = document.createElement("div"); row.className = "srow";
+  const unit = o.unit ? ` ${o.unit}` : "";
+  const isColor = o.min == null;
+  row.innerHTML = `<div class="lab"><b>${esc(o.label)}</b>${o.default != null ? ` <span class="help">default ${o.default}${unit}</span>` : ""}${o.help ? `<span class="help">${esc(o.help)}</span>` : ""}</div>` +
+    (isColor ? `<span></span><input type="color">` : `<input type="range" min="${o.min}" max="${o.max}" step="${o.step}"><input type="number" min="${o.min}" max="${o.max}" step="${o.step}">`) +
+    `<button class="rst" title="back to the saved value">↺</button>`;
+  const ins = row.querySelectorAll("input");
+  const show = () => { const v = get(); ins.forEach(i => i.value = v ?? (isColor ? "#000000" : o.min)); row.classList.toggle("mod", JSON.stringify(v) !== JSON.stringify(saved())); };
+  ins.forEach(i => i.oninput = () => { set(isColor ? i.value : Number(i.value)); ins.forEach(x => { if (x !== i) x.value = i.value; }); row.classList.toggle("mod", JSON.stringify(get()) !== JSON.stringify(saved())); settingsStatus(); });
+  row.querySelector(".rst").onclick = () => { set(saved()); show(); settingsStatus(); };
+  show(); return row;
+}
+function settingsStatus() { const d = settingsDirty(); $("#setSave").classList.toggle("primary", d); $("#setState").textContent = d ? "unsaved changes" : "saved"; }
+function addActs(card, list) {
+  if (!list.length) return; const d = document.createElement("div"); d.className = "acts";
+  list.forEach(([job, label, warn]) => { const b = document.createElement("button"); b.className = "btn"; b.textContent = label; b.dataset.job = job; b.onclick = () => runJob(job, label, warn); d.appendChild(b); });
+  const w = list.map(x => x[2]).filter(Boolean); if (w.length) { const s = document.createElement("span"); s.className = "warn"; s.textContent = w.join(" "); d.appendChild(s); }
+  card.appendChild(d);
+}
+function renderSettings() {
+  const el = $("#settings"); el.innerHTML = ""; const saved = JSON.parse(ST0);
+  const top = document.createElement("div"); top.className = "card"; top.style.marginBottom = "12px";
+  top.innerHTML = `<div class="help">Show-wide values are saved to the show profile and apply to every episode. The look (key, crop) is saved for this episode only.
+    Nothing changes in Premiere until you press one of the Apply buttons.</div>
+    <div class="acts"><button class="btn" id="setSave">Save settings</button><span class="help" id="setState"></span></div>`;
+  el.appendChild(top);
+  const grid = document.createElement("div"); grid.className = "sgrid"; el.appendChild(grid);
+  const CLOSES = "Premiere saves, closes and reopens the project. Do not use Premiere while it runs.";
+  const actions = {
+    "Pacing": [["rebuild", "Rebuild the cut list", ""]],
+    "Layout": [["rebuild", "Rebuild the cut list", ""], ["place", "Place on a new copy", "Makes a new copy of the episode sequence and lays the rebuilt cut list on it. Hand edits made on other copies are not carried over."]],
+    "Dialogue fades": [["fades", "Apply fades to the target", CLOSES]],
+    "Levels": [["levels", "Normalize the target", CLOSES]] };
+  ST.groups.forEach(g => {
+    const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<h3>${esc(g.title)}<small>show-wide</small></h3>`;
+    g.items.forEach(it => c.appendChild(sliderRow(it, () => it.value, v => it.value = v, () => saved[0][it.id])));
+    addActs(c, actions[g.title] || []); grid.appendChild(c);
+  });
+  ST.speakers.forEach(sp => {
+    const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<h3>Look: ${esc(sp.name)}<small>this episode · ${esc(sp.clip || "no source clip named")}</small></h3>`;
+    ST.look_fields.forEach(f => c.appendChild(sliderRow(f, () => sp.values[f.id], v => { if (v == null) delete sp.values[f.id]; else sp.values[f.id] = v; }, () => (saved[1][sp.id] || {})[f.id])));
+    addActs(c, [["look", "Apply look in Premiere", ""]]);
+    const h = document.createElement("div"); h.className = "help"; h.textContent = "Sets these values on the source clip, live: every sequence that uses the clip follows."; c.appendChild(h);
+    grid.appendChild(c);
+  });
+  const tc = document.createElement("div"); tc.className = "card"; tc.style.marginTop = "12px";
+  tc.innerHTML = `<h3>Target sequence<small>what "Apply fades" and "Normalize" work on</small></h3>
+    <input type="text" id="setTarget"><div class="help">The episode sequence is "${esc(ST.sequence)}". The panel never writes to it: it works on a copy.</div>
+    <h3 style="margin-top:14px">Last job</h3><div class="joblog" id="joblog">nothing has run yet</div>`;
+  el.appendChild(tc);
+  $("#setTarget").value = ST.target || ""; $("#setTarget").oninput = e => { ST.target = e.target.value; settingsStatus(); };
+  $("#setSave").onclick = saveSettings; settingsStatus(); showJob(ST.job);
+}
+async function loadSettings(force) {
+  if (ST && !force) return;
+  ST = await fetch("/settings").then(r => r.json()); ST0 = JSON.stringify([settingsValues(), settingsLook(), ST.target]); renderSettings();
+  if (ST.job && ST.job.running) pollJob();
+}
+async function saveSettings() {
+  const r = await fetch("/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: settingsValues(), look: settingsLook(), target: ST.target }) }).then(r => r.json());
+  if (!r.ok) { alert(r.error || "could not save"); return false; }
+  ST0 = JSON.stringify([settingsValues(), settingsLook(), ST.target]); renderSettings();
+  $("#setState").textContent = r.changed.length ? `saved: ${r.changed.join(", ")}` : "saved (nothing changed)"; return true;
+}
+async function runJob(job, label, warn) {
+  if (dirty && job === "rebuild" && !confirm("You have unsaved review decisions. Rebuild uses the last SAVED review. Continue?")) return;
+  if (warn && !confirm(`${label}?\n\n${warn}`)) return;
+  if (settingsDirty() && !(await saveSettings())) return;
+  const r = await fetch("/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job, target: ST.target }) }).then(r => r.json());
+  if (!r.ok) { alert(r.error); return; }
+  pollJob();
+}
+function showJob(j) {
+  const el = $("#joblog"); if (!el || !j || !j.name) return;
+  const steps = j.steps.map(s => `<span class="${s.s == null ? "run" : "ok"}">${s.s == null ? "…" : "✓"} ${esc(s.title)}${s.s == null ? "" : `  ${s.s.toFixed(1)} s`}</span>`).join("\n");
+  const head = j.running ? `<span class="run">${esc(j.name)}: running since ${esc(j.started || "")}</span>` : j.error ? `<span class="bad">${esc(j.name)}: failed after ${j.total_s} s</span>` : `<span class="ok">${esc(j.name)}: done in ${j.total_s} s</span>`;
+  el.innerHTML = [head, steps, j.log.map(esc).join("\n"), j.error ? `<span class="bad">${esc(j.error)}</span>` : ""].filter(Boolean).join("\n");
+  document.querySelectorAll("#settings button[data-job]").forEach(b => b.disabled = j.running);
+}
+function pollJob() {
+  clearInterval(jobTimer);
+  jobTimer = setInterval(async () => {
+    let j; try { j = await fetch("/job").then(r => r.json()); } catch (e) { return; }
+    showJob(j);
+    if (!j.running) { clearInterval(jobTimer); if (j.name === "rebuild" && !j.error) $("#status").textContent = "cut list rebuilt: reload the page to see the new cuts"; }
+  }, 700);
+}
+window.addEventListener("beforeunload", e => { if (dirty || settingsDirty()) { e.preventDefault(); e.returnValue = ""; } });
+fetch("/data").then(r => r.json()).then(d => { D = d; D0 = JSON.parse(JSON.stringify({ chapters: d.chapters, shorts: d.shorts, cold_open: d.cold_open })); $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); });
 </script>
 </body>
 </html>

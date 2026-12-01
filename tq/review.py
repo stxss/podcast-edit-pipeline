@@ -5,7 +5,10 @@
 # applies them on the next run)
 #        and chapters / shorts / cold_open back into the episode config (it is in git).
 # Only listens on 127.0.0.1.
-import json, os, sys, io, wave, argparse, threading, subprocess
+# Extra panels: local.json "panels": {"<name>": {"module": "<path to a .py>", "title": "<tab label>"}} serves another
+# local tool on this same port under /<name>/ and adds its tab. The module has mount(context) -> a
+# BaseHTTPRequestHandler subclass (context: episode, config, work, media_root); it sees paths without the /<name> prefix.
+import json, os, sys, io, wave, argparse, threading, subprocess, importlib.util
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import numpy as np
@@ -13,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import verbatim as VB
 import tqconfig
 import truth as TR
+import settings as ST
 
 FPS = 30; SR = 16000; HSR = 48000; PAD = 2.5   # SR: analysis copies; HSR: what you listen to
 RISKY = {"manual": "high", "restart": "high", "repeat": "medium", "um(acoustic)": "medium", "filler": "low"}
@@ -203,7 +207,7 @@ class Episode:
         spk = [{"id": s, "name": tqconfig.speaker(c, s).get("name", s), "color": tqconfig.speaker(c, s).get("color") or PAL[i % len(PAL)]}
                for i, s in enumerate(self.S)]
         return {"episode": c["episode"], "speakers": spk, "items": self.items, "chapters": c.get("chapters", []), "shorts": c.get("shorts", []),
-                "cold_open": c.get("cold_open_frames", []), "show": c["show"], "saved_at": self.R.get("saved_at")}
+                "cold_open": c.get("cold_open_frames", []), "cold_open_options": c.get("cold_open_options", []), "show": c["show"], "saved_at": self.R.get("saved_at")}
 
     def wav(self, a, b, cut=None, mute=None, solo=None):
         """Mix of both mics for [a,b]. cut=(x,y): remove that span (picture cut). mute=(x,y,spk): silence one mic there."""
@@ -270,16 +274,42 @@ class Episode:
 def PAGE():   # read fresh per request (edits to review.html show on reload)
     with open(os.path.join(HERE, "review.html"), encoding="utf-8") as f: return f.read()
 
-def handler(ep):
+def load_panels(ep):   # {name: {"title", "handler"}} from local.json "panels"; a panel that fails to load is skipped
+    out = {}
+    for name, spec in (tqconfig.local().get("panels") or {}).items():
+        try:
+            path = os.path.expanduser(spec["module"]); sys.path.insert(0, os.path.dirname(path))
+            ms = importlib.util.spec_from_file_location("panel_" + name, path); mod = importlib.util.module_from_spec(ms); ms.loader.exec_module(mod)
+            ctx = {"episode": ep.cfg.get("episode"), "config": ep.cfg_path, "work": ep.W, "media_root": tqconfig.media_root()}
+            out[name] = {"title": spec.get("title", name), "handler": mod.mount(ctx)}
+        except Exception as e:
+            print(f"panel {name}: not loaded ({e})", flush=True)
+    return out
+
+def handler(ep, panels=None):
+    panels = panels or {}
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
+        def panel(self, method):   # hand a /<name>/... request to that panel, through its own handler class
+            path = urlparse(self.path).path
+            name = next((n for n in panels if path == "/" + n or path.startswith("/" + n + "/")), None)
+            if not name: return False
+            if path == "/" + name:
+                self.send_response(302); self.send_header("Location", "/" + name + "/"); self.end_headers(); return True
+            self.path = self.path[len(name) + 1:]; self.__class__ = panels[name]["handler"]
+            getattr(self, method)(); return True
         def send(self, code, body, ctype):
             self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body)
         def do_GET(self):
+            if self.panel("do_GET"): return
             u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
                 if u.path == "/": return self.send(200, PAGE().encode(), "text/html; charset=utf-8")
+                if u.path == "/panels": return self.send(200, json.dumps([{"name": n, "title": p["title"]} for n, p in panels.items()]).encode(), "application/json")
+                if u.path == "/settings": return self.send(200, json.dumps(ST.read(ep.cfg)).encode(), "application/json")
+                if u.path == "/youtube": return self.send(200, json.dumps(ST.youtube(ep.cfg, q.get("target"))).encode(), "application/json")
+                if u.path == "/job": return self.send(200, json.dumps(ST.JOB.state()).encode(), "application/json")
                 if u.path == "/data": return self.send(200, json.dumps(ep.data()).encode(), "application/json")
                 if u.path == "/audio":
                     a, b = float(q["a"]), float(q["b"])
@@ -299,9 +329,15 @@ def handler(ep):
             except Exception as e:
                 self.send(500, str(e).encode(), "text/plain")
         def do_POST(self):
-            if self.path != "/save": return self.send(404, b"", "text/plain")
+            if self.panel("do_POST"): return
+            if self.path not in ("/save", "/settings", "/run"): return self.send(404, b"", "text/plain")
             n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
-            self.send(200, json.dumps(ep.save(body)).encode(), "application/json")
+            try:
+                if self.path == "/save": r = ep.save(body)
+                elif self.path == "/settings": r = ST.write(ep.cfg, body)
+                else: r = ST.run(ep.cfg, body, after_rebuild=lambda: ep.__init__(ep.cfg_path))
+            except Exception as e: r = {"ok": False, "error": str(e)}
+            self.send(200, json.dumps(r).encode(), "application/json")
     return H
 
 if __name__ == "__main__":
@@ -310,5 +346,6 @@ if __name__ == "__main__":
     ep = Episode(a.config)
     print(f"{len(ep.items)} items ({sum(1 for i in ep.items if i['group']=='edl')} EDL cuts, "
           f"{sum(1 for i in ep.items if i['group']=='det')} candidates, {sum(1 for i in ep.items if i['group']=='mute')} mutes)", flush=True)
-    print(f"review panel: http://127.0.0.1:{a.port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", a.port), handler(ep)).serve_forever()
+    panels = load_panels(ep)
+    print(f"review panel: http://127.0.0.1:{a.port}" + "".join(f"   {p['title']}: /{n}/" for n, p in panels.items()), flush=True)
+    ThreadingHTTPServer(("127.0.0.1", a.port), handler(ep, panels)).serve_forever()

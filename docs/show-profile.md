@@ -23,8 +23,8 @@ show's rules automatically. `examples/show/` is a complete two-speaker example.
 | `id`, `name` | short id (used for a per-show `media_root` in local.json `shows.<id>`) and display name |
 | `fps` | sequence frame rate (default 30) |
 | `speakers` | list, in order; the FIRST speaker's audio is the time base. Each: `id` (file names, config keys), `name` (shown in the panel and used in subclip names), `label` (Premiere label index for that speaker's subclips), `color` (review panel, optional) |
-| `cut` | build_edl tuning: `merge_gap`, `tail`, `head` (pause handling, s), `solo_min_s` (kept seconds one speaker must hold the floor for a solo layout), `solo_enter_s`, `solo_absorb_s`, `keep_repeats_extra` (words said twice on purpose that must never be cut as stutters) |
-| `detect` | overrides for the detector tunables (`P` in `tq/detect.py`), e.g. `nm_speakers` |
+| `cut` | build_edl tuning: `merge_gap`, `tail`, `head` (pause handling, s), `min_pause_cut` (0.30) / `min_cut` (0.20): a pause trim / filler-repeat cut shorter than this is undone (no slivers; cuts the editor approved are exempt), `solo_min_s` (kept seconds one speaker must hold the floor for a solo layout), `solo_enter_s`, `solo_absorb_s`, `keep_repeats_extra` (words said twice on purpose that must never be cut as stutters) |
+| `detect` | overrides for the detector tunables (`P` in `tq/detect.py`), e.g. `nm_speakers`, `pz_min_gap` (shortest pause that can become a pause cut), `pz_tick_noise` (pre-tick pauses that only hold a noise) |
 | `work_pattern` | work folder per episode, relative to media_root (default `{episode}/_work`) |
 | `episode_defaults` | extra keys copied into every new episode config |
 | `premiere` | everything placed in Premiere (below) |
@@ -70,3 +70,15 @@ Track names are `V<n>` / `A<n>` (1-based, as in Premiere).
 | `chapters`, `shorts` | `[t, title]` / `[a, b, title]` in reference seconds |
 | `premiere.sequence`, `premiere.items` | sequence name; `<id>V` / `<id>A` -> project item (subclip) names |
 | `editor_truth` | optional, for `tq/compare_editor.py` / `detect.py --score`: `tracks` (timeline dump), `intro_end`, `video_tracks`, `video_offset`, `audio_tracks` |
+
+## Settings the review panel edits
+
+The panel's Settings tab (`tq/settings.py`) writes these; they can also be set by hand.
+
+| Where | Key | Meaning |
+|---|---|---|
+| show.json | `premiere.audio_fade` | `{transition, frames, shape}`: dialogue fades. `shape` is the Custom Fade curve; it and the length are written into the project file by `tq/custom_fades.py` (not scriptable). |
+| show.json | `premiere.levels.peak_db` | Normalize target: each speaker's track gets its own clip gain so that speaker's loudest peak lands here (`tq/clip_gain.py`). |
+| episode | `look` | `{<speaker id>: {key: "#rrggbb", transparency, pedestal, shadow, choke, crop_left, crop_right}}`: Ultra Key and Crop on that speaker's source clip. Per episode: screens are lit differently every time. |
+| episode | `review_sequence` | The copy of the episode sequence that "Apply fades" and "Normalize" work on. |
+

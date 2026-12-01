@@ -13,6 +13,9 @@ HOP=0.01; FPS=30
 # keep ~TAIL after the last word and ~HEAD before the next one
 _c=lambda k,d: tqconfig.setting(CFG,"cut",k,d)
 MERGE_GAP=_c("merge_gap",0.6); TAIL=_c("tail",0.20); HEAD=_c("head",0.14)
+# no slivers: an editor removes < 0.3 s in ~6% of his cuts (57 of 889 over four episodes), the engine did in 15%.
+# A pause trim shorter than MIN_PAUSE_CUT or a filler/repeat cut shorter than MIN_CUT is not worth a join: undo it.
+MIN_PAUSE_CUT=_c("min_pause_cut",0.30); MIN_CUT=_c("min_cut",0.20)
 SHOW_START, SHOW_END = CFG["show"]["start"], CFG["show"]["end"]
 MANUAL_CUTS=[tuple(x) for x in CFG["manual_cuts"]]
 THR=CFG["mic_threshold_db"]
@@ -37,7 +40,8 @@ def words(s):
             ia,ib=idx(a),max(idx(b),idx(a)+1)
             if ib>=N: continue
             if V[s][ia:ib].mean()<0.3: continue        # bleed / hallucination: mic wasn't active
-            out.append({"w":w["word"],"s":a,"e":b,"g":gi})
+            # ok = word times come from the aligner (False: transcript times, loose)
+            out.append({"w":w["word"],"s":a,"e":b,"g":gi,"ok":w.get("aligned",True)})
     return out
 W={s:words(s) for s in S}
 FILLERS={"um","uh","umm","uhm","uhh","er","erm","ah","hmm","hm","mm","eh"}
@@ -111,7 +115,8 @@ for s in S:
                     A=[norm(x["w"]) for x in ws[i:i+k]]; B=[norm(x["w"]) for x in ws[i+k:i+2*k]]
                     rh=(k==1 and A[0] in KEEP_REPEATS)
                     if all(a in KEEP_REPEATS for a in A) and ((i+3*k<=len(ws) and [norm(x["w"]) for x in ws[i+2*k:i+3*k]]==A) or (i-k>=0 and [norm(x["w"]) for x in ws[i-k:i]]==A)): rh=True
-                    if A==B and all(A) and not rh and ws[i+k]["s"]-ws[i+k-1]["e"]<1.0 and ws[i+2*k-1]["e"]-ws[i]["s"]<3.0:
+                    loose=ws[i+k]["s"]-ws[i]["s"]<MIN_PAUSE_CUT and not all(x["ok"] for x in ws[i:i+2*k])   # short cut on loose word times: skip
+                    if A==B and all(A) and not rh and not loose and ws[i+k]["s"]-ws[i+k-1]["e"]<1.0 and ws[i+2*k-1]["e"]-ws[i]["s"]<3.0:
                         rng=(ws[i]["s"],ws[i+k]["s"],"repeat:"+" ".join(A)); break
             if rng is None and w["w"].strip().endswith("-") and i+1<len(ws) and ws[i+1]["s"]-w["s"]<2.5:
                 rng=(w["s"],ws[i+1]["s"],"restart:"+w["w"].strip())
@@ -129,37 +134,39 @@ for s in S:
         log.append((round(a,2),round(b,2),s,kind))
 # acoustic um/uh that whisper skipped
 for s in S:
-    x=F.audio(s); dbf,st,f0=F.features(x)
-    if s!=S[0]:
-        sh=int(round(SH[s]/HOP)); dbf=shift(dbf,sh); st=shift(st,sh,0.0); f0=shift(f0,sh,100.0)
-    n=min(len(dbf),N)
+    # pitch features only where a candidate run is (they cost an FFT per 10 ms frame: 7 s per episode when computed
+    # for the whole recording, bit-identical when computed per run because each frame depends only on its own window)
+    x=F.audio(s); nfr=(len(x)-F.WIN)//F.HOP; sh=0 if s==S[0] else int(round(SH[s]/HOP))
+    n=min(nfr+sh,N)
+    def feat(a,b,x=x,nfr=nfr,sh=sh):   # reference frames [a,b) -> (strength, f0); frames the shift pads read 0.0 / 100.0
+        st=np.zeros(b-a); f0=np.full(b-a,100.0); c0,c1=max(a-sh,0),min(b-sh,nfr)
+        if c1>c0: _,st[c0-(a-sh):c1-(a-sh)],f0[c0-(a-sh):c1-(a-sh)]=F._feat(x,c0,c1)
+        return st,f0
     cov=np.zeros(n,bool)
     _d=json.load(open(TR[s])); _o=SH[s]
     for g in _d["segments"]:
         for w in g["words"]:
             if norm(w["word"]) in FILLERS: continue
             cov[max(0,idx(w["start"]+_o)):max(0,idx(w["end"]+_o)+1)]=True   # any transcribed word (even if timing is loose) is not an um
-    voiced=(st[:n]>0.55)&V[s][:n]
     for a,b in runs(V[s][:n]&~cov):
         dur=(b-a)*HOP
         if not (0.20<=dur<=1.2): continue
         if a*HOP<SHOW_START or b*HOP>SHOW_END: continue
         if any_other(V,s,max(0,a-10),b+10): continue
-        if voiced[a:b].mean()<0.7: continue
-        p=f0[a:b][voiced[a:b]]
+        st,f0=feat(a,b); voiced=(st>0.55)&V[s][a:b]
+        if voiced.mean()<0.7: continue
+        p=f0[voiced]
         if len(p)<10 or np.std(12*np.log2(p/np.median(p)))>1.5: continue
         if removed[s][a:b].any(): continue
         if undone("um(acoustic)",s,round(a*HOP,2),round(b*HOP,2)): stats["review_undone"]+=1; continue
         removed[s][a-2:b+3]=True; stats["acoustic_um_cut"]+=1; log.append((round(a*HOP,2),round(b*HOP,2),s,"um(acoustic)"))
 speech={s:open_(V[s]&~removed[s],12) for s in S}
 anyv=np.logical_or.reduce([speech[s] for s in S])
-lo,hi=idx(SHOW_START),idx(SHOW_END)
+lo,hi=idx(SHOW_START),min(idx(SHOW_END),N)   # a recording that ends before the show end (shorter file / clock shift) must not crash
 anyv[:lo]=False; anyv[hi:]=False
-def who(a,b): return max(S,key=lambda s: speech[s][a:b].sum())
 keep=[list(r) for r in runs(anyv)]
 for j in range(len(keep)-1):
     b=keep[j][1]; c=keep[j+1][0]; gap=(c-b)*HOP
-    turn=who(*keep[j])!=who(*keep[j+1])
     fin=any(r[b:c].any() for r in removed.values())
     if gap<=MERGE_GAP and not fin: keep[j][1]=c; continue
     tail=min(0.10,gap/2); lead=min(0.06,gap/2)   # VAD edges; word-based padding is enforced in the refine step
@@ -225,16 +232,19 @@ stats["boundaries_moved"]=moved
 def hot(t,side):
     c=idx(t); w=E[max(0,c-3):c] if side=="e" else E[c:c+3]
     return w.size and w.max()>6
-manual=[(a,b) for a,b,_,_,_ in _snapped]+[(a,b) for a,b,_,_ in ADD_CUTS]+[(a,b) for a,b,_,_ in PINNED]   # approved cuts are never auto-undone
-undone=0; out=[segs[0]]
+manual=[(a,b) for a,b,_,a0,b0 in _snapped if not (undone("manual","both",a0,b0) or undone("manual","both",a,b))]+[(a,b) for a,b,_,_ in ADD_CUTS]+[(a,b) for a,b,_,_ in PINNED]   # approved cuts are never auto-undone
+undone=0; slivers=0; out=[segs[0]]
 for a,b in segs[1:]:
     pa,pb=out[-1]; gap=(a-pb)/FPS
     is_manual=any(ma-0.3<=pb/FPS<=mb+0.3 for ma,mb in manual)
-    if gap<1.5 and not is_manual and (hot(pb/FPS,"e") or hot(a/FPS,"s")):
+    sliver=gap<(MIN_CUT if rem[idx(pb/FPS):idx(a/FPS)].any() else MIN_PAUSE_CUT)-1e-6
+    if not is_manual and sliver:
+        out[-1][1]=b; slivers+=1
+    elif gap<1.5 and not is_manual and (hot(pb/FPS,"e") or hot(a/FPS,"s")):
         out[-1][1]=b; undone+=1
     else: out.append([a,b])
 segs=out
-stats["hot_cuts_undone"]=undone
+stats["hot_cuts_undone"]=undone; stats["slivers_undone"]=slivers
 # pinned cuts: exact frames. Kept frames on either side that the refine step trimmed (<= 0.2 s, no other cut there) come back.
 if PINNED:
     nf=int(np.ceil(N*HOP*FPS))+2; keepf=np.zeros(nf,bool)

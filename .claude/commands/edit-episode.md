@@ -1,11 +1,20 @@
 ---
 description: Edit an episode end to end (args: episode name, e.g. EP08)
 ---
-Edit episode $ARGUMENTS following CLAUDE.md and the show profile (`show_dir` in local.json: read SHOW.md first). Start a timer with the system clock (Date.now() in ppro_execute_script) and report the elapsed time at the end.
+Edit episode $ARGUMENTS following CLAUDE.md and the show profile (`show_dir` in local.json: read SHOW.md first). Timing is mandatory: note the wall-clock start before step 1, time every step (scripts with Python time.time(), Premiere tools from their `ms`), and end the report with total elapsed start to finish plus a table with one row per step, fixes and re-runs included. Append that table to the show's learnings.md.
+0. Read the show's `WISHLIST.md` if it exists (the editor's running notes between episodes). Before step 1 tell the editor which Open lines you will do now, which need an answer from them, and which you leave; do engine changes before the edit starts when they affect it. Move finished lines to Done with the date; never drop a line silently.
 1. Ask the editor for anything missing (raw file names if not obvious in `<media_root>/$ARGUMENTS/`, whether an existing sequence may be overwritten).
 2. Run setup + sync + transcription (runner subagent). Show the measured offsets.
 3. Run the editorial subagent on the tokens (cold open, chapters, shorts, manual cuts).
 4. `python tq/run_post.py $ARGUMENTS`. Start the review panel (`python tq/review.py $ARGUMENTS`, background) and give the editor the link; wait until they say they saved.
-5. build_edl again (applies review.json) -> make_plan -> fades.
+5. build_edl again (applies review.json) -> make_plan -> fades. Never re-run align (or run_post without --no-align) after the editor saved a review: review.json decisions are keyed to word times and would stop matching.
 6. Premiere (runner subagent): save the project and close other long timeline tabs first (open timelines make UXP edits fail). P = absolute path of <work>/plan.json, one call each (see premiere/_README.md): ppro_place_from_plan {sequence, plan_file: P} (must return ok:true), ppro_set_layout, ppro_add_video_transitions, ppro_set_markers_from_json, ppro_place_intro_outro (all {sequence, plan_file: P}), then ppro_audio_transitions {sequence, plan_file: P, all_edits: true} (2f Constant Power on the dialogue tracks), then ppro_audio_transitions {sequence, plan_file: P} (the per-cut fades set in the panel, plan.audio_fades, one call); save. Report each tool's ms.
+   - Never place on the editor's own sequence: ExtendScript `Sequence.clone()`, rename the copy, place there. Close the other timeline tabs with ExtendScript `sequence.close()` on every other sequence.
+   - After ppro_set_layout read back one split clip per speaker track (ppro_read_timeline, effects:true): crop and Transform values must be the spec's. `appended` > `valued_clips` on a fresh placement means the values were not set; set them before going on.
+   - Look (key, shadow, crop) lives on the SOURCE subclips (Effect Controls > Source), not on timeline clips. If this episode's subclips have none, copy the chain from the previous episode's subclips, then re-sample each key colour from a pre-key frame of THIS episode (screens are lit differently every time) and check a frame from the darkest and the brightest part of each screen. Recipe and values per speaker: the show's learnings.md.
 7. Verify (frames, colors, transitions, words not clipped) and report: final length, cuts, layout runs, anything left for the editor.
+   - Compare against the previous episode with one gridded side-by-side sheet per layout (split, each solo) and measure positions on it before saying anything about framing; do not judge it from a thumbnail sheet.
+   - Batch frame exports and build one sheet per question instead of one look per frame.
+   - End every final report, and every later revision that moves the timeline, with the YouTube chapter list in a code block (`00:00 Intro`, then one `MM:SS Title` line per chapter marker): the panel's `/youtube` endpoint (`tq/settings.py youtube()`), also in the panel's YouTube tab and `<work>/youtube_chapters.txt`.
+
+Shell notes: Git Bash here has no `bc`; time steps with Python (`time.time()`) or `Date.now()`. Check which Python has a module before writing a script around it.
