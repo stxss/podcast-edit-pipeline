@@ -78,18 +78,27 @@ don't need to be perfect: `tq/align.py` fixes them from the sound afterwards.
 
 | machine | engine | command |
 |---|---|---|
-| any (default) | Whisper large-v3-turbo with a filler prompt: faster-whisper on Windows/Linux, mlx-whisper (GPU) on Apple Silicon | `python tq/asr_whisper.py EP01` |
-| NVIDIA GPU, most fillers | NVIDIA Nemotron 3.5 Transcribe via [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | `python tq/asr_nemotron.py EP01` |
+| any (default) | Whisper large-v3-turbo with a filler prompt: faster-whisper on Windows/Linux (batched on an NVIDIA GPU), mlx-whisper (GPU) on Apple Silicon | `python tq/asr_whisper.py EP01` |
+| NVIDIA GPU, alternative | NVIDIA Nemotron 3.5 Transcribe via [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | `python tq/asr_nemotron.py EP01` |
 | Mac with 32 GB+, most fillers (untested) | the same Nemotron through NeMo-Speech.cpp's Metal build, IQ4_NL model | `python tq/asr_nemotron.py EP01` with `asr_device` in local.json |
 
 Measured on a real 45-minute, two-mic episode (same audio, then the same forced alignment):
 
-| engine | speech missed (mic 1 / mic 2) | fillers found | time (RTX 5090) |
-|---|---|---|---|
-| Nemotron 3.5 Transcribe | 3.6 s / 8.0 s | 126 / 44 | ~25 min (with Premiere open) |
-| Whisper turbo, faster-whisper's own voice detection | 3.4 s / 6.0 s | 104 / 21 | ~1 min |
-| Whisper turbo, `asr_whisper.py` voice detection (what runs on a Mac) | 6.7 s / 9.9 s | 100 / 20 | ~1 min |
-| Whisper turbo, no voice detection | 8.5 s / 11.1 s | 86 / 24 | ~1 min |
+| engine | speech missed (mic 1 / mic 2) | words over silence (invented) | fillers found | real fillers found* | time (RTX 5090) |
+|---|---|---|---|---|---|
+| **Whisper turbo, batched, sensitive voice detection (`asr_whisper.py` default on an NVIDIA GPU)** | not re-measured | not re-measured | | 90% | **~13 s** (+ model load) |
+| Whisper turbo, batched, default voice detection | 5.1 s / 8.1 s | 8 / 3 | 125 / 43 | 84-86% | ~12 s |
+| WhisperX (batched turbo; its own alignment replaced by `align.py`) | 9.3 s / 7.7 s | 23 / 0 | 127 / 48 | 89-91% | ~40 s |
+| Nemotron 3.5 Transcribe | 3.6 s / 8.0 s | 195 / 142 | 126 / 44 | 88-89% | ~25 min (with Premiere open) |
+| Whisper turbo, one pass, faster-whisper's own voice detection | 3.4 s / 6.0 s | 3 / 2 | 104 / 21 | 61% | ~1 min |
+| Whisper turbo, one pass, `asr_whisper.py` voice detection (what runs on a Mac) | 6.7 s / 9.9 s | | 100 / 20 | | ~1 min |
+| Whisper turbo, one pass, no voice detection | 8.5 s / 11.1 s | 9 / 7 | 86 / 24 | 52% | ~1 min |
+
+\* "real fillers" = every um/uh any engine reported, kept only if the mic has a voiced, steady-pitch sound there
+(135 on that episode); the two numbers are before / after forced alignment. Word timing after `align.py` is the same
+for all engines (word starts a median of 0.01 s from the sound; WhisperX's own wav2vec2 alignment: 0.03-0.04 s, with
+14-29% of starts more than 0.1 s off, so it is not used). The batched mode keeps more fillers than one pass because the
+filler prompt reaches every 30 s chunk.
 
 Whisper misses some fillers; `tq/build_edl.py` also finds fillers from the sound (steady-pitch "uhh" with no word),
 which recovers part of the gap. On an Apple Silicon Mac, mlx-whisper turbo is expected to take a few minutes per hour
@@ -159,6 +168,17 @@ If you keep your own fork with private material in its history, `python scripts/
 only the current files as one new commit to a separate remote (default `github`), and refuses if a file is local-only,
 looks like a secret, or matches a word in your gitignored `publish-blocklist.txt` (show names, email, paths: one
 regular expression per line). `python scripts/publish.py --help` has the one-time setup.
+
+## Tests
+
+```
+python -m pip install -r requirements-dev.txt
+python -m pytest tests          # property tests on synthetic episodes (no recordings needed)
+python tests/fuzz.py            # random synthetic episodes through the whole chain
+```
+
+`tests/golden.py` compares outputs byte for byte against frozen copies of your own episodes (kept in the gitignored
+`.golden/`).
 
 ## Notes
 

@@ -10,6 +10,7 @@ import numpy as np
 import torch, torchaudio
 from torchaudio.pipelines import MMS_FA as bundle
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import tqconfig
+import snap as SN
 
 TAG = re.compile(r"\[(UM|UH|HMM|MM|AH|ER)\]", re.I)
 PLAIN = {"um", "uh", "umm", "uhm", "uhh", "hmm", "mm", "er", "erm", "ah"}
@@ -175,11 +176,16 @@ def main():
             lo_t = p_["start"] if p_ else w["start"] - 1.0; hi_t = (nx["start"] if nx else w["end"] + 1.0) + 0.1
             pb = burst_at(p_["start"] + 0.02) if p_ else None
             t = (pb[1] + 0.01) if pb else lo_t
-            fb = None
+            # every separate burst between the previous word and the next one is a candidate. The transcript's own time
+            # for the filler says which one: taking the first burst put the label on the release of the previous word's
+            # last consonant ("switched" + 't' burst) while the real "um" came half a second later.
+            cands = []
             while t < hi_t:
                 b_ = burst_at(t)
-                if b_ and b_[0] >= t - 0.02 and b_[1] - b_[0] >= 0.08: fb = b_; break
-                t += 0.01
+                if b_ and b_[0] >= t - 0.02 and b_[1] - b_[0] >= 0.08: cands.append(b_); t = b_[1] + 0.01
+                else: t += 0.01
+            u_ = units[n_]; ov = lambda b_: min(b_[1], u_["e0"] + 0.15) - max(b_[0], u_["s0"] - 0.15)
+            fb = (max(cands, key=ov) if max(ov(c_) for c_ in cands) > 0.05 else cands[0]) if cands else None
             if fb and fb[1] > hi_t + 0.3:
                 # the filler runs into the next word without a silent gap: split at the deepest dip before that word
                 i0, i1 = int((fb[0] + 0.12) * 100), int(min(fb[1], hi_t) * 100)
@@ -189,11 +195,15 @@ def main():
                     else: fb = None
                 else: fb = None
             if fb and fb[1] <= hi_t + 0.3:
-                if p_ and pb and pb[1] <= fb[0]: p_["end"] = round(pb[1], 3)
+                if p_ and pb and pb[1] <= fb[0]:   # the previous word keeps every burst before the filler's
+                    p_["end"] = round(max([pb[1]] + [c_[1] for c_ in cands if c_[1] <= fb[0]]), 3)
                 w["start"], w["end"] = round(fb[0], 3), round(fb[1], 3); w["placed"] = "burst"
                 if nx and nx["start"] < w["end"]: nx["start"] = round(w["end"], 3); nx["end"] = max(nx["end"], round(w["end"] + 0.05, 3))
             else:
                 w["aligned"] = False; w["placed"] = "none"     # no separate sound for it -> no cut will be proposed
+        # last: check every other label against the mic level and move the ones the level curve settles (tq/snap.py)
+        snapped = SN.snap(words, db, thr, skip=lambda w: w.get("placed") == "burst")
+        print(f"  {spk}: {snapped} labels snapped to the sound")
         # one segment per ~sentence gap so downstream code that groups by segment still works
         segs = []; cur = []
         for w in words:

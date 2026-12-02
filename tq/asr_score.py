@@ -62,7 +62,7 @@ def main():
     import torch
     from torchaudio.pipelines import MMS_FA as bundle
     import align as AL
-    dev = "cuda"; model = bundle.get_model(with_star=False).to(dev); tok = bundle.get_tokenizer(); aligner = bundle.get_aligner()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"; model = bundle.get_model(with_star=False).to(dev); tok = bundle.get_tokenizer(); aligner = bundle.get_aligner()
     for name, pat in cands.items():
         for spk in S:
             p = os.path.join(W, pat.format(spk=spk))

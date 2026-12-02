@@ -5,7 +5,7 @@ Run everything: `python -m pytest tests -q` (needs `pytest`, `hypothesis`). More
 | Tool | What it shows |
 |---|---|
 | `tests/golden.py` | The deterministic steps (build_edl, detect, make_plan, fades, tokens) give byte-identical outputs on frozen copies of real episodes. `freeze <EP>...` once, `record` after an intended change, `check` otherwise. Snapshots live in `.golden/` (gitignored: episode content). |
-| `tests/invariants.py` | I1-I20 below, checked on any work dir. |
+| `tests/invariants.py` | I1-I21 below, checked on any work dir. |
 | `tests/synth.py` + `tests/fuzz.py` | Random two-speaker episodes (turns, pauses, fillers, overlaps, clock shifts, manual cuts, panel edits) through the whole pipeline, every invariant checked. `python tests/fuzz.py <seed> <count>`. |
 | `tests/test_props.py` | Laws of the interval algebra (`truth.py`) and the mask helpers (`vadlib.py`), by Hypothesis and by exhaustion on a bounded domain; the frame/time round trip of the Premiere tools for every frame of a 6-hour timeline at 8 frame rates. |
 | `tests/mutants.py` | Plants deliberate bugs (including reverted past fixes) and confirms the suite fails. |
@@ -19,8 +19,11 @@ Run everything: `python -m pytest tests -q` (needs `pytest`, `hypothesis`). More
 
 ## Status
 Proved on a bounded domain (exhaustive): interval laws, mask laws, frame/time round trip.
-Hold on every real snapshot and every random episode tried: I1, I3-I14, I16-I20.
+- I21 loose intro/outro: every recipe clip is in the plan at anchor + offset + at with its source range, never before frame 0, never together with a nest for the same part, and a rerun removes it first.
+
+Hold on every real snapshot and every random episode tried: I1, I3-I14, I16-I21.
 Known counterexamples (reported by the tests, not asserted, because fixing them changes real edits):
 - **I2**: the first/last kept segment can extend a few frames past `show.start` / `show.end` (edge padding is applied after the range is clipped).
 - **I15**: some audio edges land more than one frame inside a word that is otherwise kept. With loosely timed transcripts most are timing errors of the transcript; with aligned transcripts each one is worth a listen.
+- **Edits on loud audio** (`invariants.loud_edges`): build_edl moves any non-hand edit that sits on loud audio to the nearest quiet frame (outward <= `cut.edge_repair_out` = 6 frames, inward <= `cut.edge_repair_in` = 3; loud = `cut.edge_loud_db` = 6 dB over the mic threshold). Edits with no quiet frame in reach stay and are counted in `edl.json` stats (`edges_left_loud`). Property: the repair never adds a loud edit.
 Found by the fuzzer and fixed: build_edl crashed when a recording ended before `show.end`.

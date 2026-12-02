@@ -5,13 +5,19 @@ HERE = os.path.dirname(os.path.abspath(__file__)); TQ = os.path.join(os.path.dir
 import synth, invariants
 STEPS = ["build_edl", "detect", "make_plan", "fades", "tokens"]
 
-def run_seed(seed, keep=False):
+def run_seed(seed, keep=False, cut=None, want="violations"):
+    """cut = overrides for show.json "cut" (e.g. {"edge_repair_out": 0, "edge_repair_in": 0} turns the edge repair off).
+    want="loud": return (loud edges, kept frames) instead of the invariant violations."""
     root = tempfile.mkdtemp(prefix=f"tqfuzz{seed}_")
     try:
         cp, sp, work = synth.make(seed, root)
+        if cut:
+            sh = json.load(open(sp)); sh["cut"].update(cut); json.dump(sh, open(sp, "w"), indent=1)
         for st in STEPS:
             p = subprocess.run([sys.executable, os.path.join(TQ, st + ".py"), cp], capture_output=True, text=True, encoding="utf-8", errors="replace")
             if p.returncode: return [f"CRASH {st}: " + (p.stderr or p.stdout).strip().splitlines()[-1][:300]]
+        if want == "loud":
+            return invariants.loud_edges(work, cp), sum(b - a for a, b in json.load(open(os.path.join(work, "edl.json")))["segments"])
         cfg, words = invariants.load_words(cp)
         return invariants.check(work, json.load(open(cp)), json.load(open(sp)), words)
     finally:

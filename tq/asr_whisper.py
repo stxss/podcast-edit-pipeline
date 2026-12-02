@@ -1,6 +1,7 @@
 # Whisper transcription that runs on any machine: mlx-whisper on Apple Silicon Macs (GPU through MLX),
 # faster-whisper everywhere else (NVIDIA GPU if there is one, else CPU). Same output format as the other engines.
-#   python tq/asr_whisper.py <EP> [--engine auto|mlx|faster] [--model turbo|large-v3] [--out-dir bake] [--name NAME]
+#   python tq/asr_whisper.py <EP> [--engine auto|mlx|faster] [--model turbo|large-v3] [--vad auto|batched|own|builtin|none]
+#                            [--out-dir bake] [--name NAME]
 # Writes <work>/<id>_tr_whisper.json per speaker (or <out-dir>/<name>_<id>.json) - then set "transcripts_unaligned" to
 # them in the episode config and run tq/run_post.py (align.py fixes the word times from the sound).
 #
@@ -71,8 +72,18 @@ def transcribe(engine, model_id, audio, vad):
             import ctranslate2; dev = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
         except Exception: dev = "cpu"
         m = WhisperModel(model_id, device=dev, compute_type="float16" if dev == "cuda" else "int8")
-        it, _ = m.transcribe(audio, language="en", word_timestamps=True, vad_filter=(vad == "builtin"),
-                             initial_prompt=PROMPT, condition_on_previous_text=False)
+        if vad == "batched":
+            # faster-whisper's batched pipeline: its voice detector cuts the file into <= 30 s chunks that are decoded
+            # 16 at a time, each with the filler prompt. Measured on a 45-minute two-mic episode (RTX 5090): 6 s per mic
+            # instead of ~25 s, and more fillers kept than the one-pass mode (the prompt reaches every chunk).
+            from faster_whisper import BatchedInferencePipeline
+            # voice detection threshold 0.3 (default 0.5): quiet "uh"s reach the model; 86% -> 90% of the real fillers
+            it, _ = BatchedInferencePipeline(model=m).transcribe(audio, language="en", batch_size=16, word_timestamps=True,
+                                                                 initial_prompt=PROMPT, condition_on_previous_text=False,
+                                                                 vad_parameters={"threshold": 0.3})
+        else:
+            it, _ = m.transcribe(audio, language="en", word_timestamps=True, vad_filter=(vad == "builtin"),
+                                 initial_prompt=PROMPT, condition_on_previous_text=False)
         segs = [{"start": s.start, "end": s.end, "text": s.text.strip(),
                  "words": [{"start": w.start, "end": w.end, "word": w.word.strip(), "prob": w.probability} for w in (s.words or [])]} for s in it]
     for s in segs:
@@ -83,12 +94,19 @@ def transcribe(engine, model_id, audio, vad):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("episode"); ap.add_argument("--engine", default="auto", choices=("auto", "mlx", "faster"))
-    ap.add_argument("--model", default="turbo", choices=("turbo", "large-v3")); ap.add_argument("--vad", default="own", choices=("own", "builtin", "none"))
+    ap.add_argument("--model", default="turbo", choices=("turbo", "large-v3")); ap.add_argument("--vad", default="auto", choices=("auto", "batched", "own", "builtin", "none"))
     ap.add_argument("--out-dir", default=None); ap.add_argument("--name", default=None); ap.add_argument("--speakers", nargs="*")
     a = ap.parse_args()
     cfg = tqconfig.load(a.episode); W = cfg["work"]
     eng = pick_engine(a.engine)
-    if eng == "mlx" and a.vad == "builtin": sys.exit("--vad builtin exists only in faster-whisper")
+    if a.vad == "auto":   # batched on an NVIDIA GPU (fastest, most fillers), else this script's own voice detection
+        a.vad = "own"
+        if eng == "faster":
+            try:
+                import ctranslate2
+                if ctranslate2.get_cuda_device_count() > 0: a.vad = "batched"
+            except Exception: pass
+    if eng == "mlx" and a.vad in ("builtin", "batched"): sys.exit(f"--vad {a.vad} exists only in faster-whisper")
     mid = MODELS[eng][a.model]
     thr = cfg.get("mic_threshold_db") or {}
     print(f"engine {eng}, model {mid}, voice detection {a.vad}", flush=True)

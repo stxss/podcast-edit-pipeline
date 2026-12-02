@@ -16,6 +16,7 @@ MERGE_GAP=_c("merge_gap",0.6); TAIL=_c("tail",0.20); HEAD=_c("head",0.14)
 # no slivers: an editor removes < 0.3 s in ~6% of his cuts (57 of 889 over four episodes), the engine did in 15%.
 # A pause trim shorter than MIN_PAUSE_CUT or a filler/repeat cut shorter than MIN_CUT is not worth a join: undo it.
 MIN_PAUSE_CUT=_c("min_pause_cut",0.30); MIN_CUT=_c("min_cut",0.20)
+FILLER_HEAD=_c("filler_head",0.067)   # buffer kept before the next word after a removed filler (2 frames; None = use HEAD)
 SHOW_START, SHOW_END = CFG["show"]["start"], CFG["show"]["end"]
 MANUAL_CUTS=[tuple(x) for x in CFG["manual_cuts"]]
 THR=CFG["mic_threshold_db"]
@@ -50,6 +51,7 @@ KEEP_REPEATS|=set(_c("keep_repeats_extra",[]))      # show-specific words that a
 # number words never stutter: "twenty twenty four", "one one two" (Nemotron writes numbers as words)
 KEEP_REPEATS|={"zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety","oh","million","billion"}
 removed={s:np.zeros(N,bool) for s in S}
+fillmask=np.zeros(N,bool)   # where a filler (transcribed or acoustic) was removed: the pause after it gets a tighter buffer
 # ---- review panel decisions (tq/review.py -> review.json) ----
 REVIEW=json.load(open("review.json")) if os.path.exists("review.json") and "--no-review" not in sys.argv else {"decisions":{}}
 def _rid(kind,spk,a,b): return f"{kind}|{spk}|{a:.2f}|{b:.2f}"
@@ -130,6 +132,7 @@ for s in S:
             continue
         if undone(kind,s,round(a,2),round(b,2)): stats["review_undone"]+=1; continue
         removed[s][ia:ib]=True
+        if kind=="filler": fillmask[ia:ib]=True
         stats["fillers_cut" if kind=="filler" else ("restarts_cut" if kind.startswith("restart") else "repeats_cut")]+=1
         log.append((round(a,2),round(b,2),s,kind))
 # acoustic um/uh that whisper skipped
@@ -159,7 +162,7 @@ for s in S:
         if len(p)<10 or np.std(12*np.log2(p/np.median(p)))>1.5: continue
         if removed[s][a:b].any(): continue
         if undone("um(acoustic)",s,round(a*HOP,2),round(b*HOP,2)): stats["review_undone"]+=1; continue
-        removed[s][a-2:b+3]=True; stats["acoustic_um_cut"]+=1; log.append((round(a*HOP,2),round(b*HOP,2),s,"um(acoustic)"))
+        removed[s][a-2:b+3]=True; fillmask[a-2:b+3]=True; stats["acoustic_um_cut"]+=1; log.append((round(a*HOP,2),round(b*HOP,2),s,"um(acoustic)"))
 speech={s:open_(V[s]&~removed[s],12) for s in S}
 anyv=np.logical_or.reduce([speech[s] for s in S])
 lo,hi=idx(SHOW_START),min(idx(SHOW_END),N)   # a recording that ends before the show end (shorter file / clock shift) must not crash
@@ -215,6 +218,13 @@ for k,(fa,fb) in enumerate(segs):
     if kw:
         tB=max(B,min(max(b for _,b in kw)+TAIL,B+fwd))
         tA=min(A,max(min(a for a,_ in kw)-HEAD,A-bwd))
+        # after a removed filler the editor leaves only a small buffer before the next word (about FILLER_HEAD, not HEAD):
+        # start the segment that close to its first word, but never past the first audible frame
+        if k and FILLER_HEAD is not None and fillmask[idx(segs[k-1][1]/FPS):idx(A)+1].any():
+            j=idx(A); jmax=min(N,j+int(1.0/HOP))
+            while j<jmax and E[j]<=0: j+=1
+            lim=min(min(a for a,_ in kw)-FILLER_HEAD,j*HOP-0.03)
+            if lim>tA: tA=min(lim,B-0.2); stats["filler_heads"]=stats.get("filler_heads",0)+1
     nb=fquiet(tB,-0.04,max(0.0,min(0.04,B+fwd-tB)))
     na=fquiet(tA,-max(0.0,min(0.04,tA-(A-bwd))),0.04)
     prevB=refined[-1][1] if refined else 0
@@ -268,6 +278,33 @@ if PINNED:
                     keepf[pb:g]=True
     for a,b,_,_ in PINNED: keepf[int(round(a*FPS)):int(round(b*FPS))]=False
     segs=[[int(x),int(y)] for x,y in runs(keepf)]
+# ---- edge repair, by sound (not by word labels, which can be off): an edit that lands on loud audio moves to the
+# nearest quiet frame: outward up to EDGE_OUT frames (finishes a clipped word) or inward up to EDGE_IN (swallows a leaked
+# syllable of something removed). Hand-set edges (panel) are exact and never move. No quiet frame in reach: left as is.
+EDGE_OUT=int(_c("edge_repair_out",6)); EDGE_IN=int(_c("edge_repair_in",3)); EDGE_DB=_c("edge_loud_db",6.0)
+_HAND={int(round(x*FPS)) for p_ in PINNED for x in p_[:2]}|{int(round(x*FPS)) for u in REVIEW.get("user_cuts",[]) for x in (u["a"],u["b"])}
+_PINF=[(int(round(a*FPS)),int(round(b*FPS))) for a,b,_,_ in PINNED]
+def loud_at(f,who):
+    i=idx(f/FPS); return any(i<N and db[s][max(0,i-2):i+3].size and db[s][max(0,i-2):i+3].max()>THR[s]+EDGE_DB for s in who)
+def nearest_quiet(f,who,out_dir,lo,hi):
+    """Frame nearest to f (within lo..hi) where none of `who` is loud; out_dir=+1 if moving later widens the kept side."""
+    for k in range(1,max(EDGE_OUT,EDGE_IN)+1):
+        for d in (out_dir,-out_dir):
+            if k>(EDGE_OUT if d==out_dir else EDGE_IN): continue
+            g=f+d*k
+            if lo<=g<=hi and not loud_at(g,who) and not any(min(f,g)<q and max(f,g)>p for p,q in _PINF): return g
+    return None
+_rep=0; _left=0
+for k_,(a,b) in enumerate(segs):
+    if a not in _HAND and abs(a-idx(SHOW_START)*FPS*HOP)>2 and loud_at(a,S):
+        g=nearest_quiet(a,S,-1,(segs[k_-1][1]+2 if k_ else 0),b-2)
+        if g is None: _left+=1
+        else: segs[k_][0]=a=g; _rep+=1
+    if b not in _HAND and abs(b-idx(SHOW_END)*FPS*HOP)>2 and loud_at(b,S):
+        g=nearest_quiet(b,S,+1,a+2,(segs[k_+1][0]-2 if k_+1<len(segs) else int(N*HOP*FPS)))
+        if g is None: _left+=1
+        else: segs[k_][1]=g; _rep+=1
+stats["edges_moved_to_quiet"]=_rep; stats["edges_left_loud"]=_left
 # ---- layout: split ("both") by default, solo for long single-speaker stretches ----
 SOLO_MIN=_c("solo_min_s",110.0); SOLO_ENTER=_c("solo_enter_s",4.0); SOLO_ABSORB=_c("solo_absorb_s",2.5)
 SP=np.array([speech[s] for s in S]); NACT=SP.sum(0)
@@ -349,6 +386,21 @@ for fa,fb in segs:
             xa=int(round((a0+x)*HOP*FPS)); ya=int(round((a0+y)*HOP*FPS))
             xa=max(xa,fa); ya=min(ya,fb)
             if ya-xa>=3: audio[s].append([xa,ya])
+# the same repair for each mic's own edges inside the picture (gate edges, detector mutes)
+_HANDM={int(round(x*FPS)) for u in REVIEW.get("user_cuts",[]) if u.get("decision")=="mute" for x in (u["a"],u["b"])}|{int(round(x*FPS)) for d in REVIEW["decisions"].values() if d.get("group")=="mute" and _ed(d) for x in (d["a2"],d["b2"])}
+_segb={x for ab in segs for x in ab}
+for s in S:
+    cl=audio[s]
+    for k_ in range(len(cl)):
+        a,b=cl[k_]; fa,fb=next((p,q) for p,q in segs if p<=a and b<=q)
+        if a not in _segb and a not in _HANDM and loud_at(a,[s]):
+            g=nearest_quiet(a,[s],-1,max(fa,cl[k_-1][1]+1 if k_ else fa),b-3)
+            if g is None: stats["edges_left_loud"]+=1
+            else: cl[k_][0]=a=g; stats["edges_moved_to_quiet"]+=1
+        if b not in _segb and b not in _HANDM and loud_at(b,[s]):
+            g=nearest_quiet(b,[s],+1,a+3,min(fb,cl[k_+1][0]-1 if k_+1<len(cl) else fb))
+            if g is None: stats["edges_left_loud"]+=1
+            else: cl[k_][1]=g; stats["edges_moved_to_quiet"]+=1
 out_len=sum(b-a for a,b in segs)/FPS
 stats.update({"segments":len(segs),"source_min":round((SHOW_END-SHOW_START)/60,2),"output_min":round(out_len/60,2),
   "removed_pct":round(100*(1-out_len/(SHOW_END-SHOW_START)),1),"pieces":len(pieces),

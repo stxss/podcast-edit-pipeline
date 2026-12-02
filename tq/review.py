@@ -114,6 +114,13 @@ class Episode:
             if TR.overlap(a, b, self.kept) > 0.5 * (b - a): continue      # undone later (hot cut) -> not in the edit
             items.append({"id": cut_id("edl:" + kind, spk, a, b), "group": "edl", "kind": kind, "spk": spk, "a": a, "b": b,
                           "note": why.split(":", 1)[1] if ":" in why else "", "risk": RISKY.get(kind, "low"), "default": "cut"})
+        # what the edit really takes out around each cut: the cut itself plus the pause trimmed next to it (the hole
+        # between two kept stretches). Shown in the panel so nobody extends a cut by hand over silence that is going anyway.
+        holes = [[x[1], y[0]] for x, y in zip(self.kept, self.kept[1:])]
+        for it in items:
+            h = max(holes, key=lambda h_: min(h_[1], it["b"]) - max(h_[0], it["a"]), default=None)
+            if h and min(h[1], it["b"]) - max(h[0], it["a"]) > 0 and (it["a"] - h[0] > 0.1 or h[1] - it["b"] > 0.1):
+                it["hole"] = [round(h[0], 3), round(h[1], 3)]
         for a, b, spk, kind, txt, conf in self.D["cuts"]:
             items.append({"id": cut_id("det:" + kind, spk, a, b), "group": "det", "kind": kind, "spk": spk, "a": a, "b": b,
                           "note": txt, "risk": conf, "default": "cut" if conf == "high" else "keep"})

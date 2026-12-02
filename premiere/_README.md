@@ -9,7 +9,8 @@ SAVE FIRST and close other long timeline tabs (see the rules below: open timelin
   2. ppro_set_layout            {sequence, plan_file: P}     spec.split_transforms + spec.outro_slide; safe to rerun
   3. ppro_add_video_transitions {sequence, plan_file: P}     spec.layout_transition at plan.switches on the layout tracks
   4. ppro_set_markers_from_json {sequence, plan_file: P}     replaces markers (keeps spec.keep_markers)
-  5. ppro_place_intro_outro     {sequence, plan_file: P}     spec.nests (trimmed from plan.intro_nest / outro_nest, level_db)
+  5. ppro_place_intro_outro     {sequence, plan_file: P}     plan.loose (intro/outro as plain clips: placed first, then effects,
+                                volume keyframes, dissolves, audio fades) and/or spec.nests (trimmed from plan.intro_nest / outro_nest, level_db)
   6. ppro_audio_transitions     {sequence, plan_file: P, all_edits: true}  2f Constant Power on every edit of spec.audio_tracks (skips existing)
      ppro_audio_transitions     {sequence, plan_file: P}     per-cut fades from plan.audio_fades, all in one call
 Check: ppro_read_timeline {sequence, effects, keyframes, transitions, out_file} reads everything back in one call.
@@ -56,6 +57,15 @@ Rules learned the hard way (UXP API, Premiere 26.5):
 - Point params (Position, Anchor Point) come back from getStartValue() as {value:{0:x,1:y}}, not {x,y}.
 - The first ExtendScript call after a big UXP edit can take ~20 s (seen once; 0.3-3 s after).
 - ExtendScript Sequence.clone() makes "<name> Copy" next to the original: the safe way to get a test duplicate.
+- Loose intro/outro (show.json premiere.intro/outro "loose", made by `tq/loose_recipe.py` from a timeline dump): every clip is
+  overwritten at its final frame, and only then come effects, keyframes, dissolves and audio fades, because nothing can be
+  moved afterwards (see the transitions note below). Measured on a copy: 8 clips, 5 effects, 123 values, 3 dissolves, 3 fades
+  in 2.9 s; read back equal to the hand-built original except the fade kind. What scripts can and cannot do here:
+  audio effects are created by DISPLAY name (`AudioFilterFactory.createComponentByDisplayName(name, trackItem)`), video ones by
+  match name; a new audio effect arrives with every stopwatch on (set time-varying false before the value); keyframe times are
+  source frames; "Custom Fade" cannot be added by script (Constant Power is used; `tq/custom_fades.py` converts in the saved
+  project file); "Cross Dissolve" is `AE.AE_Impact_Dissolve`, "Cross Dissolve (Legacy)" is `AE.ADBE Cross Dissolve New`.
+  An item's other medium (audio of a .mov or nest) is put on a track that is empty there and removed right away.
 - Intro/outro nests are placed trimmed with in/out on the project item (nothing inside moves).
   Nested audio rendered +6.45 dB louder than the same clips loose in a sequence (clips with their own volume changes are
   boosted, a flat 0 dB clip isn't): compensate with spec.nests[].level_db.
@@ -65,3 +75,5 @@ Rules learned the hard way (UXP API, Premiere 26.5):
 - ExtendScript clip.remove() is slow (~1-2 per second on long sequences); the MCP call times out but the script keeps
   running. Check progress through UXP (it stays responsive) instead of resending. UXP createRemoveItemsAction removes
   1600 clips in 0.2 s: always clear through UXP.
+- No scripted move or insert carries transitions: UXP createMoveAction and createInsertProjectItemAction (either limitShift; only the target tracks shift), ExtendScript TrackItem.move and Sequence.insertClip, and QE item.move (it drops them) were all tested. Volume keyframes do travel. So clips that carry dissolves/fades are placed where they belong and get their transitions there, or live in a nest.
+- UXP Project.open(path) fails on a project that is not open yet ("Failed to open the project") and returns it when it is; open with ExtendScript app.openDocument(path) first. getActiveProject() follows the last Project.open, not ExtendScript's app.project.

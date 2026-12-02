@@ -87,11 +87,22 @@ markers.append(dict(name=CFG.get("cold_open_label",PR.get("cold_open_label","COL
 # intro / outro nests: n.in..n.out inside the nest sequence; n.anchor (a frame inside the nest) lands at
 #   intro: cold-open end + offset      outro: D (the outro overlay start) + offset
 def nest(n,at):
-    if not n: return None
+    if not n or "nest" not in n: return None
     return dict(s=at+n.get("offset",0)-(n["anchor"]-n["in"]),i=n["in"],d=n["out"]-n["in"])
 NI,NO=PR.get("intro"),PR.get("outro")
 intro_nest=nest(NI,C); outro_nest=nest(NO,D)
 if intro_nest and intro_nest["s"]<0: raise SystemExit(f"cold open too short for the intro nest ({C} frames)")
+# loose intro / outro (premiere.intro.loose / premiere.outro.loose, written by tq/loose_recipe.py): the same pieces as
+# plain clips instead of a nested sequence. "at" counts from the cold-open end (intro) or the show end (outro), plus
+# loose.offset. Where a recipe exists it replaces the nest.
+loose=[]
+for key,n,at in (("intro",NI,C),("outro",NO,SE)):
+    L=(n or {}).get("loose")
+    if not L: continue
+    for c in L["clips"]: loose.append(dict(c,s=at+L.get("offset",0)+c["at"],d=c["out"]-c["in"],part=key))
+    if key=="intro": intro_nest=None
+    else: outro_nest=None
+if any(c["s"]<0 for c in loose): raise SystemExit(f"cold open too short for the loose intro ({C} frames)")
 # per-cut audio fades from the review panel: the edit point is where the kept audio resumes (reference frame of the cut end)
 audio_fades=[dict(t=round(tl(int(round(b*FPS)))/FPS,4),frames=n,src=[a,b]) for a,b,n in e.get("fades",[])]
 # ---- spec: everything the Premiere side needs, resolved for this episode ----
@@ -118,14 +129,15 @@ spec=dict(
   speaker_tracks=[TRK["solo"][s] for s in S]+[TRK["split"][s] for s in S],
   split_transforms={TRK["split"][s]:PR["split_transforms"][s] for s in S if s in PR.get("split_transforms",{})},
   outro_slide=PR.get("outro_slide"),
-  nests=[dict(key=k,name=n["nest"],track=n["track"],audio_track=n.get("audio_track"),level_db=n.get("level_db")) for k,n in (("intro_nest",NI),("outro_nest",NO)) if n],
-  remove_before_nests=dict(names=PR.get("nest_shell_items",[]),tracks=PR.get("nest_shell_tracks",[])),
+  nests=[dict(key=k,name=n["nest"],track=n["track"],audio_track=n.get("audio_track"),level_db=n.get("level_db")) for k,n,v in (("intro_nest",NI,intro_nest),("outro_nest",NO,outro_nest)) if n and v],
+  remove_before_nests=dict(names=list(dict.fromkeys(PR.get("nest_shell_items",[])+[c["item"] for c in loose])),tracks=list(dict.fromkeys(PR.get("nest_shell_tracks",[])+[c["track"] for c in loose]))),
   park_sequence=PR.get("park_sequence"), template_sequences=PR.get("template_sequences",[]),
 )
 plan=dict(audio_fades=audio_fades,fps=FPS,C=C,D=D,U=U,switches=switches,SHOW0=SHOW0,SE=SE,
           intro_shift=(C-NI["ref_cold_open_frames"])/FPS if NI and "ref_cold_open_frames" in NI else None,
           outro_shift=(SE/FPS)-NO["ref_show_end_s"] if NO and "ref_show_end_s" in NO else None,
           intro_nest=intro_nest,outro_nest=outro_nest,clips=clips,markers=markers,spec=spec)
+if loose: plan["loose"]=loose
 json.dump(plan,open("plan.json","w"))
 from collections import Counter
 print("switches",[x/FPS for x in switches],"D",D/FPS,"U",U/FPS); print("C",C/FPS,"show0",SHOW0/FPS,"SE",SE/FPS,"runs",len(runs),Counter(c["t"] for c in clips), "intro_shift",plan["intro_shift"],"outro_shift",plan["outro_shift"])

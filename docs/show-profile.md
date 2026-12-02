@@ -44,12 +44,14 @@ Track names are `V<n>` / `A<n>` (1-based, as in Premiere).
 | `intro_len` | frames from the end of the cold open to the start of the show |
 | `outro_window` | `overlay_from_end` / `slide_back_from_end` (frames): an outro overlay (e.g. a discount code) and the speakers sliding out under it, or null |
 | `intro` / `outro` | nest sequence placed trimmed: `nest` (name), `track`, `audio_track`, `in`/`out` (frames inside the nest), `anchor` (frame inside the nest that lands on the cold-open end / the outro overlay start), `offset` (frames), `level_db` (volume on the nest's audio clip; nested audio can render louder), optional `ref_cold_open_frames` / `ref_show_end_s` (only for plan diagnostics) |
+| `intro.loose` / `outro.loose` | the intro/outro as plain clips instead of a nest (replaces the nest where present; an outro may be `{"loose": ...}` alone): `offset` (frames) and `clips`: `item` (project item name), `track`, `at` (frames from the cold-open end for the intro, from the show end for the outro), `in`/`out` (source frames), `effects` (`match`, `name`, `params`; `built_in` for Volume/Motion/Opacity; a value is a number, bool, `[x,y]` or `{"keyframes": [[source frame, value], ...]}`), `fades` (`edge` start/end, `frames`, `name`). Write it with `python tq/loose_recipe.py <timeline dump> --tracks ... --anchor <frame>` from a hand-built version. Optional `loose_fades` in the plan spec picks the dissolve / audio fade kind |
 | `nest_shell_items` / `nest_shell_tracks` | item names removed from those tracks before the nests are placed (old loose intro/outro pieces) |
 | `layout_transition` | video transition at every layout switch: `id` (Premiere match name), `frames`, `alignment` |
 | `split_transforms.<id>` | effect settings for that speaker's split clip: list of `{comp, param or param_index, value}`; `comp` = `motion` (the clip's Motion) or `t0`, `t1`, ... (Transform effects appended to the clip) |
 | `outro_slide` | `frames`, `rest`, `down`, `up_from` (Transform positions) for the speakers sliding out under the outro overlay, or null |
 | `marker_colors` | `chapter`, `short`, `cold_open` color indexes |
 | `keep_markers` | marker names never removed |
+| `project_template` | optional: a Premiere project (path relative to media_root) that `new_episode.py` copies to `<EP>/<EP>.prproj`; keeps each episode in its own small project |
 | `park_sequence`, `template_sequences` | an empty sequence the tools bring to front while editing, and template sequences never used for that |
 | `item_names` | subclip name patterns for new episodes, e.g. `{episode} {Name} VIDEO` |
 

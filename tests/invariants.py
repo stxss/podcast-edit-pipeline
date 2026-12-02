@@ -161,6 +161,22 @@ def check(work, cfg, show, words=None):
         if c - b < 2 and not any(abs(b - round(x * FPS)) <= 1 or abs(c - round(y * FPS)) <= 1 for x, y in hand): v("I18", f"{c - b}-frame hole between segments at {b}")
     for a, b in seg:
         if b - a < 2: v("I18", f"kept segment {a}-{b} is {b - a} frame long")
+    # I21 loose intro / outro: every recipe clip is in the plan at anchor + offset + at (intro: cold-open end, outro: show
+    # end), keeps its source range, never starts before frame 0, and a part with a recipe has no nest
+    PRm = show["premiere"]; got = P.get("loose") or []
+    for part, anchor, nk in (("intro", P["C"], "intro_nest"), ("outro", P["SE"], "outro_nest")):
+        L = (PRm.get(part) or {}).get("loose")
+        mine = [c for c in got if c.get("part") == part]
+        if not L:
+            if mine: v("I21", f"{part}: {len(mine)} loose clips without a recipe")
+            continue
+        if P.get(nk) or any(n["key"] == nk for n in P["spec"].get("nests", [])): v("I21", f"{part}: recipe and nest both placed")
+        if len(mine) != len(L["clips"]): v("I21", f"{part}: {len(mine)} of {len(L['clips'])} recipe clips in the plan")
+        for r, c in zip(L["clips"], mine):
+            if c["s"] != anchor + L.get("offset", 0) + r["at"] or c["s"] < 0: v("I21", f"{part} {r['item']}: at {c['s']}, anchor {anchor}")
+            if (c["in"], c["out"], c["d"]) != (r["in"], r["out"], r["out"] - r["in"]): v("I21", f"{part} {r['item']}: source range changed")
+            rb = P["spec"]["remove_before_nests"]
+            if r["item"] not in rb["names"] or r["track"] not in rb["tracks"]: v("I21", f"{part} {r['item']}: a rerun would not remove it first")
     # I19 / I20 detector candidates: inside kept picture; a 'nonspeech' cut never covers a transcribed word (smeared words were once cut as noise)
     dp = os.path.join(work, "detections.json")
     if os.path.exists(dp):
@@ -176,6 +192,28 @@ def check(work, cfg, show, words=None):
                         if min(w["e"], c[1]) - max(w["s"], c[0]) > 0.5 * (w["e"] - w["s"]) and not (w["fillers"] and not w["w"]):
                             v("I20", f"'nonspeech' candidate {c[0]:.2f}-{c[1]:.2f} covers the word {w['raw']!r} {w['s']:.2f}-{w['e']:.2f} ({s})")
     return bad
+
+
+def loud_edges(work, cfg_path, margin_db=6.0):
+    """Edits that sit on loud audio (the cut is heard): [(frame, speaker, 'picture'|'mic')], hand-set edges excluded.
+    Judged by the mic level around the edge (+-20 ms over the threshold + margin), not by word labels."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tq"))
+    import numpy as np, tqconfig
+    from vadlib import load_db, shift
+    cfg = tqconfig.load(cfg_path); S = tqconfig.speakers(cfg); FPS = cfg["_show"].get("fps", 30); thr = cfg["mic_threshold_db"]
+    E = json.load(open(os.path.join(work, "edl.json")))
+    R = json.load(open(os.path.join(work, "review.json"))) if os.path.exists(os.path.join(work, "review.json")) else {}
+    hand = {int(round(x * FPS)) for u in R.get("user_cuts", []) for x in (u["a"], u["b"])}
+    hand |= {int(round(x * FPS)) for d in R.get("decisions", {}).values() if d.get("a2") is not None for x in (d["a2"], d["b2"])}
+    db = {s: shift(load_db(os.path.join(work, s)), int(round(tqconfig.shift_s(cfg, s) * 100))) for s in S}
+    def loud(f, s):
+        i = int(round(f / FPS * 100)); w = db[s][max(0, i - 2):i + 3]
+        return bool(w.size and w.max() > thr[s] + margin_db)
+    segb = {x for ab in E["segments"] for x in ab}; ends = {E["segments"][0][0], E["segments"][-1][1]} if E["segments"] else set()
+    out = [(f, s, "picture") for f in sorted(segb - hand - ends) for s in S if loud(f, s)]
+    for s in S:
+        out += [(f, s, "mic") for ab in E["audio"][s] for f in ab if f not in segb and f not in hand and loud(f, s)]
+    return out
 
 
 def load_words(cfg_path):

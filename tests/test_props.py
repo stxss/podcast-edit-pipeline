@@ -84,6 +84,69 @@ def test_shift_moves_time_exactly(xs, n):
     if n >= 0: assert (VL.shift(s, -n) == a).all()
 
 
+# ---------------------------------------------------------------- word labels snapped to the sound (tq/snap.py)
+import snap as SN
+
+
+@st.composite
+def labelled_audio(draw):
+    n = draw(st.integers(60, 400)); db = np.full(n, -80.0)
+    for _ in range(draw(st.integers(0, 8))):                       # random bursts of sound
+        a = draw(st.integers(0, n - 2)); db[a:a + draw(st.integers(1, 60))] = draw(st.sampled_from([-50.0, -30.0]))
+    words = []; t = draw(st.integers(0, 30))
+    while t < n - 5 and len(words) < 12:                           # sorted, non-overlapping labels anywhere (also in silence)
+        d = draw(st.integers(3, 50)); e = min(n - 1, t + d)
+        words.append({"start": t / 100, "end": e / 100}); t = e + draw(st.integers(0, 40))
+    return db, words
+
+
+@given(labelled_audio())
+def test_snap_keeps_words_ordered_bounded_and_is_idempotent(case):
+    db, words = case; before = [dict(w) for w in words]
+    SN.snap(words, db, -55.0)
+    for b, w in zip(before, words):
+        assert w["end"] - w["start"] >= SN.MIN_LEN - 1e-9                              # never empty
+        assert w["start"] >= b["start"] - SN.BACK - 0.011                             # start moves back at most BACK
+        assert w["start"] <= max(b["start"], b["start"] + SN.FWD) + 0.011             # ... forward at most FWD
+    assert all(x["end"] <= y["start"] + 1e-9 for x, y in zip(words, words[1:]))       # no overlap, order kept
+    again = [dict(w) for w in words]; SN.snap(again, db, -55.0)
+    assert again == words                                                             # a second pass changes nothing
+
+
+def test_snap_moves_a_label_that_starts_in_silence_onto_the_sound():
+    db = np.full(300, -80.0); db[100:140] = -30.0                  # the sound is at 1.00-1.40 s
+    w = [{"start": 0.60, "end": 1.10}]; SN.snap(w, db, -55.0)      # the label started 0.4 s early
+    assert abs(w[0]["start"] - 1.00) <= 0.011
+    w = [{"start": 1.05, "end": 1.80}]; SN.snap(w, db, -55.0)      # started late and ran on into silence
+    assert abs(w[0]["start"] - 1.00) <= 0.011 and abs(w[0]["end"] - 1.40) <= 0.011
+    w = [{"start": 2.00, "end": 2.30}]; SN.snap(w, db, -55.0)      # no sound in reach: left alone
+    assert w == [{"start": 2.00, "end": 2.30}]
+
+
+# ---------------------------------------------------------------- loose intro / outro recipe (tq/loose_recipe.py)
+import loose_recipe as LR
+
+
+def test_recipe_from_a_timeline_keeps_positions_and_trims_at_the_border():
+    vol = {"match": "Internal Volume Stereo", "name": "Volume", "params": {"Mute": False, "Level": {"keyframes": [[0, 0], [30, 0.1]]}}}
+    eq = {"match": "some-eq", "name": "EQ", "params": {"Gain": 0.2, "Colour": "unreadable", "On": True}}
+    dump = {"end": 1000, "video": [{"track": "V13", "clips": [{"name": "Intro.mov", "s": 100, "e": 400, "in": 0, "out": 300,
+                                                               "effects": [{"match": "AE.ADBE Opacity", "name": "Opacity", "params": {"Opacity": 100}}]}],
+                                    "transitions": [{"name": "Cross Dissolve", "s": 100, "e": 118}, {"name": "Cross Dissolve", "s": 390, "e": 400}]},
+                                   {"track": "V1", "clips": [{"name": "talk", "s": 0, "e": 1000, "in": 0, "out": 1000}]}],
+            "audio": [{"track": "A4", "clips": [{"name": "Music.wav", "s": 0, "e": 500, "in": 0, "out": 500, "effects": [vol, eq]}],
+                       "transitions": [{"name": "Custom Fade", "s": 0, "e": 80}]}]}
+    r = LR.recipe(dump, {"V13", "A4"}, 250, 50)["clips"]
+    v, a = r
+    assert (v["item"], v["track"], v["at"], v["in"], v["out"]) == ("Intro.mov", "V13", -150, 0, 300) and "effects" not in v     # default built-in values are left out
+    assert v["fades"] == [{"edge": "start", "frames": 18, "name": "Cross Dissolve"}, {"edge": "end", "frames": 10, "name": "Cross Dissolve"}]
+    assert (a["at"], a["in"], a["out"]) == (-200, 50, 500)                                # trimmed at --from: start and source in move together
+    assert a["fades"] == [{"edge": "start", "frames": 30, "name": "Custom Fade"}]          # the fade loses the part outside
+    assert [e["name"] for e in a["effects"]] == ["Volume", "EQ"] and a["effects"][0]["built_in"] and set(a["effects"][0]["params"]) == {"Level"}
+    assert a["effects"][1]["params"] == {"Gain": 0.2, "On": True}                         # unreadable values are not written
+    for c in r: assert c["at"] + 250 >= 50 and c["out"] - c["in"] <= 500                  # nothing outside the asked range
+
+
 # ---------------------------------------------------------------- frame <-> time (premiere-mcp plan-tools.js FT / FR)
 TPS = 254016000000
 
@@ -107,6 +170,17 @@ KNOWN = ("I2", "I15")     # known counterexamples, reported in docs/invariants.m
 def test_pipeline_invariants_on_random_episodes(seed):
     bad = [b for b in fuzz.run_seed(seed) if not b.startswith(KNOWN)]
     assert not bad, f"seed {seed}: " + " | ".join(bad[:5])
+
+
+@settings(max_examples=int(os.environ.get("TQ_FUZZ", "12")), deadline=None, suppress_health_check=list(HealthCheck), derandomize=True)
+@given(st.integers(0, 10 ** 6))
+def test_edge_repair_never_adds_a_loud_edit(seed):
+    """Edits on loud audio: with the repair on there are never more than with it off, and the programme length moves by
+    at most 6 frames per repaired edge."""
+    off, n0 = fuzz.run_seed(seed, cut={"edge_repair_out": 0, "edge_repair_in": 0}, want="loud")
+    on, n1 = fuzz.run_seed(seed, want="loud")
+    assert len(on) <= len(off), f"seed {seed}: {len(off)} loud edits without the repair, {len(on)} with it"
+    assert abs(n1 - n0) <= 6 * max(1, len(off)), f"seed {seed}: length moved {n1 - n0} frames for {len(off)} loud edits"
 
 
 def test_recording_shorter_than_the_show_does_not_crash():

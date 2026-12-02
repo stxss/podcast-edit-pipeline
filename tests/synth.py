@@ -53,12 +53,17 @@ def make(seed, root, minutes=None):
     show = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "show", "show.json"), encoding="utf-8"))
     show["cut"]["solo_min_s"] = rng.choice([8.0, 15.0, 110.0]); show["premiere"]["intro_len"] = rng.choice([0, 300])
     if show["premiere"]["intro_len"] == 0: show["premiere"]["intro"] = None
+    r2 = random.Random(seed * 7919 + 1)   # own stream, so the episodes of earlier seeds stay what they were
+    if r2.random() < 0.5:                 # intro / outro as loose clips (recipe) instead of nests
+        mk = lambda item, tr, at, n: {"item": item, "track": tr, "at": at, "in": 0, "out": n, "fades": [{"edge": "start", "frames": 10, "name": "Cross Dissolve"}]}
+        if show["premiere"]["intro"]: show["premiere"]["intro"]["loose"] = {"offset": -r2.randint(0, 20), "clips": [mk("Intro.mov", "V13", -r2.randint(0, 120), 300), mk("Intro music.wav", "A4", -r2.randint(0, 140), 400)]}
+        show["premiere"]["outro"] = {"loose": {"clips": [mk("Outro.mov", "V13", -r2.randint(0, 30), 300), mk("Outro music.wav", "A4", -r2.randint(0, 30), 280)]}}
     start, end = rng.uniform(2, 6), dur - rng.uniform(1, 4)
     mc = []
     for _ in range(rng.randint(0, 3)):
         a = rng.uniform(start + 2, end - 12); mc.append([round(a, 2), round(a + rng.uniform(0.5, 8), 2), "fuzz"])
     co_a = int(rng.uniform(start + 5, end - 20) * 30); co = [[co_a, co_a + rng.randint(170, 300)]]   # make_plan refuses a cold open shorter than the intro anchor (by design)
-    cfg = {"episode": "FUZZ", "work": work.replace("\\", "/"), "raw": {s: s + ".mov" for s in spk},
+    cfg = {"episode": "FUZZ", "work": work.replace("\\", "/"), "raw": {s: (work + "/" + s + ".mov").replace("\\", "/") for s in spk},   # absolute: tests must not need local.json
            "transcripts": {s: s + "_tr.json" for s in spk},
            "sync": {"shift_s": shift, "offsets_frames": {"hostV": rng.randint(-8, 8), "guestV": rng.randint(-20, 20), "hostA": 0, "guestA": int(round(-shift["guest"] * 30))}},
            "show": {"start": round(start, 2), "end": round(end, 2)}, "mic_threshold_db": {"host": -55.0, "guest": -55.0},

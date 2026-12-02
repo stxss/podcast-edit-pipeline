@@ -217,7 +217,10 @@ const esc = s => String(s).replace(/</g, "&lt;");
 function whatOf(it) {
   const gone = it.ctx.filter(w => w.in).map(w => w.w);
   const verb = isMuteKind(it) ? `mutes ${it.spk}:` : "removes";
-  return gone.length && !(gone.length === 1 && gone[0] === "(sound)") ? `${verb} "<b>${esc(gone.join(" "))}</b>"` : `${verb}: sound, no words`;
+  const what = gone.length && !(gone.length === 1 && gone[0] === "(sound)") ? `${verb} "<b>${esc(gone.join(" "))}</b>"` : `${verb}: sound, no words`;
+  // the pause next to the cut is trimmed too: say how much really goes, so it isn't extended by hand
+  const h = it.hole && !isEdited(it) && it.decision !== "keep" ? ` <span class="st" title="the cut plus the pause trimmed around it (grey band in the editor)">· with the pause: ${fmt(it.hole[0])}–${fmt(it.hole[1])}, ${(it.hole[1] - it.hole[0]).toFixed(2)} s out</span>` : "";
+  return what + h;
 }
 function renderOf(it) {
   const r = it.render; if (!r) return "";
@@ -383,7 +386,7 @@ function mountEditor(grp, row) {
       ${grp.length > 1 ? "Several cuts: click inside one to select it (bright red); the arrows and the fade apply to the selected cut. " : ""}
       Fade = Constant Power crossfade centred on the edit (the pipeline puts 2f on every edit; longer smooths a tight join).
       Wheel = zoom, drag the background = scroll, click = play from there. Add as many sections as you like: ＋ cut / ＋ mute (or C / M), then drag over the waveform;
-      Shift+drag = another cut directly. A mute silences the louder mic in that stretch (e.g. a cough from the host who isn't talking). Del = delete the selected section of yours. Grey lines = video frames.</div>`;
+      Shift+drag = another cut directly. A mute silences the louder mic in that stretch (e.g. a cough from the host who isn't talking). Del = delete the selected section of yours. Grey lines = video frames. Grey band = everything the edit takes out there (the cut plus the pause trimmed next to it).</div>`;
   row.appendChild(box);
   const cv = $("canvas", box), chk = $(".chk", box), hov = $(".hover", box), fsel = $("[data-fade]", box);
   let W = null, V = null, drag = null, sel_ = null, hoverT = null, raf = 0, arm = null, drawKind = "cut";   // arm = "cut" | "mute": the next drag draws one
@@ -435,6 +438,10 @@ function mountEditor(grp, row) {
     g.fillStyle = "#8b9099"; g.font = `${10 * dpr}px system-ui`; g.textBaseline = "top";
     const steps = [0.1, 0.2, 0.5, 1, 2], step = steps.find(s => s / sp * w > 70 * dpr) || 5;
     for (let t = Math.ceil(va / step) * step; t <= vb; t += step) { const x = X(t); g.fillRect(x, 0, 1, 5 * dpr); g.fillText(fmt(t) + (step < 1 ? String((t % 1).toFixed(2)).slice(3) : ""), x + 3 * dpr, 2 * dpr); }
+    // what the edit really removes around an untouched cut (cut + trimmed pause): grey band with a bar on top
+    grp.forEach((it) => { if (it.hole && !isEdited(it) && it.decision !== "keep") {
+      g.fillStyle = "rgba(255,255,255,.07)"; g.fillRect(X(it.hole[0]), rulerH, X(it.hole[1]) - X(it.hole[0]), h - rulerH);
+      g.fillStyle = "rgba(255,255,255,.55)"; g.fillRect(X(it.hole[0]), rulerH, X(it.hole[1]) - X(it.hole[0]), 2 * dpr); } });
     // cuts: selected one bright, other active ones lighter, kept ones as an outline
     grp.forEach((it, i) => {
       const [ca, cb] = edges(it), on = it.decision !== "keep", me = i === act;

@@ -15,7 +15,7 @@ Return JSON only: {"show":{"start":s,"end":s},"manual_cut_tokens":[[first_i,last
   The runner turns them into seconds with `python tq/tokens.py <EP> --cuts <file>`.
 - show, cold_open, chapters, shorts are in reference-audio seconds (take them from tokens.json start/end).
 - Defaults when EDITORIAL.md says nothing: cold open = an 8-11 s cliffhanger line from later in the episode (2-3 trimmed
-  pieces allowed); 10-13 chapters, the first at show start, short punchy titles; ~8 self-contained 30-90 s shorts with a
+  pieces allowed); 10-13 chapters, the first at show start, short punchy titles; ~8 self-contained 30-90 s shorts (each must hook inside its first 1.5 s: start on the strongest line, never on the lead-in; prefer stretches where something changes every few seconds over one long monologue) with a
   strong hook line.
 - Manual cuts: editor notes ("cut this out"), pulling up tabs, restarts/said-twice (cut the first attempt, keep the clean
   take), off-topic detours, flubbed quotes. When unsure, keep it - over-aggressive restart cuts get restored.
