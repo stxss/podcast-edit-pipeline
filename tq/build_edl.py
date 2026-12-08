@@ -305,6 +305,10 @@ for k_,(a,b) in enumerate(segs):
         if g is None: _left+=1
         else: segs[k_][1]=g; _rep+=1
 stats["edges_moved_to_quiet"]=_rep; stats["edges_left_loud"]=_left
+# ---- clamp to the show range: word padding / edge repair can push the first/last segment 1-4 frames past show
+# start/end (invariant I2); the show bounds are the editor's, so they win
+_SF,_EF=int(round(SHOW_START*FPS)),int(round(SHOW_END*FPS))
+segs=[[max(a,_SF),min(b,_EF)] for a,b in segs if min(b,_EF)-max(a,_SF)>0]
 # ---- layout: split ("both") by default, solo for long single-speaker stretches ----
 SOLO_MIN=_c("solo_min_s",110.0); SOLO_ENTER=_c("solo_enter_s",4.0); SOLO_ABSORB=_c("solo_absorb_s",2.5)
 SP=np.array([speech[s] for s in S]); NACT=SP.sum(0)
@@ -349,9 +353,14 @@ for fa,fb in segs:
             else: pieces.append([a,bnd,lay])
         a=bnd
 # ---- audio gating: each mic only while its owner talks (drops bleed from the other mics + backchannels) ----
+_GATE_BC={"yeah","right","mm","hmm","mhm","mmhmm","okay","ok","sure","exactly","yep","true","totally","uhhuh","yes","nice","wow","oh","yeah.","right.","um","uh"}
+_pic=np.zeros(N,bool)
+for fa,fb in segs: _pic[int(fa/FPS/HOP):int(fb/FPS/HOP)]=True
 def gate(s):
     """Mic on-regions. Never starts/stops inside one of this speaker's words, edges sit on the quietest nearby 10 ms."""
-    v=speech[s].copy()
+    # a cut the picture did not take (undone as hot / sliver, or clamped) must not leave a muted hole in the sound:
+    # inside the kept picture only the speech itself decides (a said-twice phrase kept in the picture played as a silent hole)
+    v=open_(V[s]&~(removed[s]&~_pic),12)
     oth=np.logical_or.reduce([speech[o] for o in tqconfig.others(CFG,s)])
     isl=runs(v)
     for k,(a,b) in enumerate(isl):
@@ -359,6 +368,9 @@ def gate(s):
         prev_gap=(a-isl[k-1][1]) if k>0 else 999
         next_gap=(isl[k+1][0]-b) if k+1<len(isl) else 999
         if (b-a)*HOP<1.0 and oth[max(0,a-30):b+30].mean()>0.6 and prev_gap>60 and next_gap>60:
+            said=[w["n"] if "n" in w else w.get("w","") for w in W[s] if w["s"]<(b+5)*HOP and w["e"]>(a-5)*HOP]
+            said=[x.lower().strip(",.?!-[] ") for x in said if x and x.strip(",.?!-[] ")]
+            if said and any(x not in _GATE_BC for x in said): continue   # real words (a started sentence), not a backchannel
             v[a:b]=False
     v=close(v,80)                       # bridge pauses < 0.8 s
     # never cut through a transcribed word of this speaker
@@ -401,6 +413,18 @@ for s in S:
             g=nearest_quiet(b,[s],+1,a+3,min(fb,cl[k_+1][0]-1 if k_+1<len(cl) else fb))
             if g is None: stats["edges_left_loud"]+=1
             else: cl[k_][1]=g; stats["edges_moved_to_quiet"]+=1
+# drop audio pieces that hold none of the speaker's own words and never reach the mic threshold: the gate's pre-roll /
+# tail left over after the picture cut the word itself (0.2-0.4 s of room tone). Measured on one episode: 91 such pieces
+# on one speaker's track, the editor deleted 88 of them by hand. A wordless piece above the threshold (laugh, breath) stays.
+if _c("drop_wordless_audio",True):
+    for s in S:
+        keep=[]
+        for a,b in audio[s]:
+            ta,tb=a/FPS,b/FPS
+            if not any(w["s"]<tb and w["e"]>ta for w in W[s]) and db[s][idx(ta):max(idx(tb),idx(ta)+1)].max()<=THR[s]:
+                stats["audio_wordless_dropped"]=stats.get("audio_wordless_dropped",0)+1; continue
+            keep.append([a,b])
+        audio[s]=keep
 out_len=sum(b-a for a,b in segs)/FPS
 stats.update({"segments":len(segs),"source_min":round((SHOW_END-SHOW_START)/60,2),"output_min":round(out_len/60,2),
   "removed_pct":round(100*(1-out_len/(SHOW_END-SHOW_START)),1),"pieces":len(pieces),

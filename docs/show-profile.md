@@ -23,8 +23,9 @@ show's rules automatically. `examples/show/` is a complete two-speaker example.
 | `id`, `name` | short id (used for a per-show `media_root` in local.json `shows.<id>`) and display name |
 | `fps` | sequence frame rate (default 30) |
 | `speakers` | list, in order; the FIRST speaker's audio is the time base. Each: `id` (file names, config keys), `name` (shown in the panel and used in subclip names), `label` (Premiere label index for that speaker's subclips), `color` (review panel, optional) |
-| `cut` | build_edl tuning: `merge_gap`, `tail`, `head` (pause handling, s), `min_pause_cut` (0.30) / `min_cut` (0.20): a pause trim / filler-repeat cut shorter than this is undone (no slivers; cuts the editor approved are exempt), `solo_min_s` (kept seconds one speaker must hold the floor for a solo layout), `solo_enter_s`, `solo_absorb_s`, `keep_repeats_extra` (words said twice on purpose that must never be cut as stutters) |
+| `cut` | build_edl tuning: `merge_gap`, `tail`, `head` (pause handling, s), `min_pause_cut` (0.30) / `min_cut` (0.20): a pause trim / filler-repeat cut shorter than this is undone (no slivers; cuts the editor approved are exempt), `drop_wordless_audio` (true: drop an audio piece with none of its speaker's own words that never reaches the mic threshold), `solo_min_s` (kept seconds one speaker must hold the floor for a solo layout), `solo_enter_s`, `solo_absorb_s`, `keep_repeats_extra` (words said twice on purpose that must never be cut as stutters) |
 | `detect` | overrides for the detector tunables (`P` in `tq/detect.py`), e.g. `nm_speakers`, `pz_min_gap` (shortest pause that can become a pause cut), `pz_tick_noise` (pre-tick pauses that only hold a noise) |
+| `review` | written by `tq/learn_review.py` from the editor's review decisions: `quiet` / `flip` lists of `{group, kind, default}` buckets (quiet = not asked about in the Listen tab, default kept; flip = the panel's default is the other choice), `learned_at`, `episodes` |
 | `work_pattern` | work folder per episode, relative to media_root (default `{episode}/_work`) |
 | `episode_defaults` | extra keys copied into every new episode config |
 | `premiere` | everything placed in Premiere (below) |
@@ -47,6 +48,7 @@ Track names are `V<n>` / `A<n>` (1-based, as in Premiere).
 | `intro.loose` / `outro.loose` | the intro/outro as plain clips instead of a nest (replaces the nest where present; an outro may be `{"loose": ...}` alone): `offset` (frames) and `clips`: `item` (project item name), `track`, `at` (frames from the cold-open end for the intro, from the show end for the outro), `in`/`out` (source frames), `effects` (`match`, `name`, `params`; `built_in` for Volume/Motion/Opacity; a value is a number, bool, `[x,y]` or `{"keyframes": [[source frame, value], ...]}`), `fades` (`edge` start/end, `frames`, `name`). Write it with `python tq/loose_recipe.py <timeline dump> --tracks ... --anchor <frame>` from a hand-built version. Optional `loose_fades` in the plan spec picks the dissolve / audio fade kind |
 | `nest_shell_items` / `nest_shell_tracks` | item names removed from those tracks before the nests are placed (old loose intro/outro pieces) |
 | `layout_transition` | video transition at every layout switch: `id` (Premiere match name), `frames`, `alignment` |
+| `dialogue_fade` | audio transition on every dialogue edit (`ppro_audio_transitions` `transition`): `Constant Power` (default), `Constant Gain` or `Exponential Fade` (curves dip where they cross). Scripts cannot place `Custom Fade` |
 | `split_transforms.<id>` | effect settings for that speaker's split clip: list of `{comp, param or param_index, value}`; `comp` = `motion` (the clip's Motion) or `t0`, `t1`, ... (Transform effects appended to the clip) |
 | `outro_slide` | `frames`, `rest`, `down`, `up_from` (Transform positions) for the speakers sliding out under the outro overlay, or null |
 | `marker_colors` | `chapter`, `short`, `cold_open` color indexes |
@@ -83,4 +85,7 @@ The panel's Settings tab (`tq/settings.py`) writes these; they can also be set b
 | show.json | `premiere.levels.peak_db` | Normalize target: each speaker's track gets its own clip gain so that speaker's loudest peak lands here (`tq/clip_gain.py`). |
 | episode | `look` | `{<speaker id>: {key: "#rrggbb", transparency, pedestal, shadow, choke, crop_left, crop_right}}`: Ultra Key and Crop on that speaker's source clip. Per episode: screens are lit differently every time. |
 | episode | `review_sequence` | The copy of the episode sequence that "Apply fades" and "Normalize" work on. |
+| show.json | `youtube.about`, `youtube.links`, `youtube.heading` | YouTube tab: the show paragraph, the links and the line over the chapters, in every episode's description. |
+| show.json | `youtube.tags` | YouTube tab: tags for every episode (comma-separated; YouTube's tag field, not the description). |
+| episode | `youtube.description`, `youtube.links`, `youtube.tags` | YouTube tab: this episode's description, extra links and tags. The tab joins show and episode tags, drops duplicates and counts them against YouTube's 500-character limit (a tag with a space counts 2 more). |
 

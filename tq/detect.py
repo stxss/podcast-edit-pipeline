@@ -9,7 +9,9 @@
 #               Glued to a content word ("[UH]technical") -> cut only the filler part, split at the quietest frame.
 #               Hesitation words right after (before a pause) or right before ("you know [UH]") go with it.
 #   fragment    a short run of hesitation words between two pauses, followed by the real start ("I And | to your point").
-#   restart     the same word(s) said twice with a pause between ("That ... That business").
+#   restart     the same word(s) said again ("we could | we could"), or a loose restart that rejoins the sentence
+#               ("it was kind of a | it was a"): cut the first take. Unticked.
+#   leftover    a pause of >= 0.8 s (both sides together) left at an existing EDL cut: cut down to the usual pacing.
 #   nonspeech   the active mic is loud but nobody says a word (cough, breath, click, laugh, noise).
 #   pause       the floor-holder pauses and the only things in the pause are an um/uh (whoever says it, also one the
 #               EDL skipped), an off-screen "yeah/right" or a noise: cut the whole pause (the editor takes the filler
@@ -38,7 +40,11 @@ P = dict(  # tunables (seconds / dB)
     filler_min=0.30,            # shorter filler cuts were mostly left in by the editor
     frag_min=0.30,
     ns_max_cut=0.55, ns_word_near=3.2,   # real coughs/breaths sit in a pause between words; long word-free stretches are transcript holes
-    restart_on=False,           # matched none of the editor's cuts
+    restart_on=True,            # offered unticked: the editor cuts some restarts, but an exact-repeat rule alone matched few of his cuts
+    restart_loose_words=6, restart_loose_gap=0.15,
+    lo_min=0.8, lo_keep_after=0.20, lo_keep_before=0.14,   # leftover pause at a cut join (an editor's second pass cut the 0.8-1.4 s ones)
+    lo_tick=1.0,
+    lo_loud_max=0.08,           # share of the kept part that may be loud speech (not filler / backchannel) on any mic                # this much quiet left across a join -> pre-ticked
     bc_audible_db=10.0,         # backchannel must be audible on its own mic
     nm_min=0.15, nm_max=2.5,    # wordless noise on a mic while the OTHER speaker talks -> mute
     # Every speaker by default: coughs etc. on the mic of whoever isn't talking. Muting the idle mic is safe: the talker's
@@ -82,6 +88,30 @@ class Ctx:
                 i, j = idx(w["s"]), max(idx(w["e"]), idx(w["s"]) + 1)
                 return j < self.N and (act[i:j].mean() >= 0.3 or self.db[s][i:j].max() > self.thr[s] + 10)
             self.words[s] = [w for w in self.words[s] if real(w)]
+        # Premiere's own Speech to Text (<spk>_tr_premiere.json, from ppro_premiere_transcribe on the speaker's audio
+        # subclip) tags fillers as "disfluency". It finds some Whisper misses and vice versa (an episode: 32 vs 54 the
+        # other one lacked), so the ones Whisper has no word for become filler tokens here: they feed the filler and
+        # pause candidates like any other um/uh.
+        self.premiere_fillers = {}
+        for s in self.S:
+            f = os.path.join(W, f"{s}_tr_premiere.json")
+            if not os.path.exists(f): continue
+            sh = tqconfig.shift_s(cfg, s); add = []
+            for g in json.load(open(f, encoding="utf-8")).get("segments", []):
+                for w in g.get("words", []):
+                    if "disfluency" not in (w.get("tags") or []): continue
+                    a, b = w["start"] + sh, w["start"] + w["duration"] + sh
+                    # only a real, normally timed word of ours blocks it: Whisper often writes a "-" token or stretches a
+                    # neighbouring word / number over an um it did not hear
+                    if any(x["n"] and x["e"] - x["s"] < 0.8 and min(b, x["e"]) - max(a, x["s"]) > 0.3 * min(b - a, x["e"] - x["s"]) for x in self.raw[s]): continue
+                    t = {"spk": s, "s": a, "e": b, "raw": "[UM?]", "w": "", "n": "", "fillers": ["um"], "g": -1, "punct_end": False, "premiere": True}
+                    i0, i1 = idx(a), max(idx(b), idx(a) + 1)
+                    j0, j1 = max(0, i0 - 10), min(self.N, i1 + 10)   # Premiere's word times are loose: a voiced peak near it
+                    if j1 > j0 and self.db[s][j0:j1].max() > self.thr[s] + 6: add.append(t)
+            self.premiere_fillers[s] = len(add)
+            junk = lambda x: not x["n"] and not x["fillers"] and any(min(t["e"], x["e"]) > max(t["s"], x["s"]) for t in add)   # "-" tokens it replaces
+            self.raw[s] = sorted([x for x in self.raw[s] if not junk(x)] + add, key=lambda w: w["s"])
+            self.words[s] = sorted([x for x in self.words[s] if not junk(x)] + add, key=lambda w: w["s"])
         self.all = sorted(sum((self.words[s] for s in self.S), []), key=lambda w: w["s"])
         # every mic below threshold = a place where a cut can land
         self.quiet = np.logical_and.reduce([self.db[s][:self.N] < self.thr[s] for s in self.S])
@@ -199,17 +229,73 @@ def det_fragment(c, s):
     return out
 
 def det_restart(c, s):
-    ws = c.words[s]; out = []
+    """The same word(s) said again after a break ("we could | we could"): cut the first take.
+    Also loose restarts that rejoin the sentence ("it was kind of a | it was a"): first word repeated within
+    restart_loose_words, a break before the repeat, and the word after the repeat already said in the first take."""
+    ws = c.words[s]; out = []; used = -1
     for i in range(len(ws)):
+        if i <= used: continue
+        hit = None
         for k in range(1, P["restart_max"] + 1):
             if i + 2 * k > len(ws): break
             A = [w["n"] for w in ws[i:i + k]]; B = [w["n"] for w in ws[i + k:i + 2 * k]]
             if A != B or not all(A): continue
             g = ws[i + k]["s"] - ws[i + k - 1]["e"]
-            if g < P["restart_gap"] or g > 1.5: continue
-            if k == 1 and A[0] in BACKCH: continue
-            out.append([ws[i]["s"] - P["edge_head"], ws[i + k]["s"] - 0.08, s, "restart", text(ws, max(0, i - 1), i + 2 * k + 1)])
-            break
+            if g > 1.5: continue
+            if g < P["restart_gap"] or (k == 1 and A[0] in BACKCH): continue   # no break = a natural "I, I" / "twenty twenty"
+            hit = (i + k, "restart"); break
+        if hit is None and ws[i]["n"]:
+            for j in range(i + 2, min(len(ws) - 1, i + P["restart_loose_words"] + 1)):
+                if ws[j]["n"] != ws[i]["n"] or ws[j]["s"] - ws[i]["s"] > 3.0: continue
+                if gap_before(ws, j) < P["restart_loose_gap"]: break
+                if ws[j + 1]["n"] and ws[j + 1]["n"] in {w["n"] for w in ws[i + 1:j]}: hit = (j, "restart~")
+                break
+        if hit:
+            j, why = hit
+            out.append([ws[i]["s"] - P["edge_head"], ws[j]["s"] - 0.08, s, "restart", ("(loose) " if why == "restart~" else "") + text(ws, max(0, i - 1), j + (j - i) + 1)])
+            used = j - 1
+    return out
+
+def det_leftover(c):
+    """A pause that survives next to an existing EDL cut: from the last real word before the join to the first real word
+    after it (fillers, isolated backchannels, breaths and noise don't count as words) adds up to >= lo_min s of kept time.
+    An editor's second pass took these out. One candidate across the join, leaving the usual pacing."""
+    def isolated_bc(w):
+        return w["n"] in BACKCH and not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[w["spk"]])
+    # any spoken word counts (numbers have an empty norm; raw, not bleed-filtered: a quiet stutter is
+    # still speech) - only fillers and isolated backchannels don't
+    real = sorted([w for s_ in c.S for w in c.raw[s_] if (w["n"] or w["w"].strip(",.;:!?-")) and not isolated_bc(w)], key=lambda w: w["s"])
+    st = [w["s"] for w in real]; out = []
+    import bisect
+    seg = c.E["segments"]
+    for k in range(len(seg) - 1):
+        jb, ja = seg[k][1] / FPS, seg[k + 1][0] / FPS          # source time where the join cuts out / comes back in
+        i = bisect.bisect_right(st, jb) - 1
+        while i >= 0 and real[i]["e"] > jb + 0.05: i -= 1       # a word cut by the join itself is not "before" it
+        j = bisect.bisect_left(st, ja - 0.05)
+        if i < 0 or j >= len(real): continue
+        # word end by sound (aligned ends run short), but a breath / noise right after the word is not the word
+        A = min(c.sound_span(real[i]["spk"], real[i]["s"], real[i]["e"], back=0.0)[1], real[i]["e"] + 0.12); B = real[j]["s"]
+        if A < seg[k][0] / FPS or B > seg[k + 1][1] / FPS: continue   # the word is further away than the next/previous join
+        left, right = max(0.0, jb - A), max(0.0, B - ja)
+        if left + right < P["lo_min"]: continue
+        a, b = A + P["lo_keep_after"], B - P["lo_keep_before"]
+        if max(0.0, jb - a) + max(0.0, b - ja) < P["pz_min_cut"]: continue
+        if a >= jb - 1 / FPS: a = ja          # nothing left to take before the join: the candidate starts after it
+        if b <= ja + 1 / FPS: b = jb          # ... or ends before it
+        if b - a < P["pz_min_cut"] / 2: continue
+        # by sound: in the kept part, no mic may be loud except over that speaker's fillers / isolated backchannels
+        # (a smeared or missing word label - "2023," over 1.4 s - must not make real speech look like a pause)
+        parts = [(max(a, p_), min(b, q_)) for p_, q_ in c.kept if q_ > a and p_ < b]
+        bad = False
+        for s_ in c.S:
+            ok = np.zeros(c.N, bool)
+            for w in c.raw[s_]:
+                if (w["fillers"] and not w["n"]) or isolated_bc(w): ok[max(0, idx(w["s"] - 0.1)):idx(w["e"] + 0.15)] = True
+            v = np.concatenate([(c.db[s_][idx(x):idx(y)] > c.thr[s_] + P["ns_margin_db"]) & ~ok[idx(x):idx(y)] for x, y in parts if y > x] or [np.zeros(0, bool)])
+            if v.size and v.mean() > P["lo_loud_max"]: bad = True
+        if bad: continue
+        out.append([round(a, 3), round(b, 3), real[i]["spk"], "leftover", "pause %.1f s left at a cut (%.1f before + %.1f after) | %s | %s" % (left + right, left, right, real[i]["raw"], real[j]["raw"])])
     return out
 
 def det_nonspeech(c):
@@ -238,7 +324,9 @@ def det_nonspeech(c):
     for s in P["nm_speakers"]:
         own = np.zeros(c.N, bool)
         for w in c.raw[s]:
-            if w["n"] in BACKCH: continue                  # backchannels count as noise here
+            # an ISOLATED backchannel counts as noise here; a "yeah / right / okay" inside the speaker's own sentence
+            # ("yeah, so ...") is speech (muting it chopped the start of turns)
+            if w["n"] in BACKCH and not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[s]): continue
             own[max(0, idx(w["s"] - P["ns_word_pad"])):idx(w["e"] + P["ns_word_pad"])] = True
         loud = close((c.db[s][:c.N] > c.thr[s] + P["ns_margin_db"]) & ~own, 15)
         for a, b in runs(loud):
@@ -299,6 +387,9 @@ def confidence(x):
         # measured against an editor's final timeline: 69% of these pauses were gone, with a filler/backchannel or only a noise
         if "filler" in x[4].split(")")[0] or "backchannel" in x[4].split(")")[0]: return "high"
         return "high" if P["pz_tick_noise"] and not str(x[4]).startswith("[tight edge]") else "medium"
+    if k == "leftover":
+        m = __import__("re").match(r"pause ([0-9.]+)", str(x[4])); return "high" if m and float(m.group(1)) >= P["lo_tick"] else "medium"
+    if k == "restart": return "medium"
     if str(x[4]).startswith("[tight edge]"): return "tight"
     if k == "filler": return "high" if d >= 0.7 else ("medium" if d >= 0.45 else "low")
     if "backchannel" in k.split("+"): return "high"     # also when merged with a noise next to it
@@ -313,8 +404,8 @@ def clip_to(cands, iv):
             if y - x >= 0.06: out.append([round(x, 3), round(y, 3)] + c[2:])
     return out
 
-def run(cfg):
-    c = Ctx(cfg)
+def run(cfg, edl_file="edl.json"):
+    c = Ctx(cfg, edl_file)
     cuts = []; mutes = []
     for s in c.S:
         cuts += det_filler(c, s) + det_fragment(c, s) + (det_restart(c, s) if P["restart_on"] else [])
@@ -331,9 +422,13 @@ def run(cfg):
         if a2 is None or b2 is None or b2 - a2 < 0.08: continue
         if x[3] != "nonspeech" and c.quiet[idx(a2):idx(b2)].all(): continue   # nothing audible left to remove
         y = [a2, b2] + x[2:]
-        if min(qa, qb) < P["edge_quiet_min"]: y[4] = "[tight edge] " + y[4]
+        if min(qa, qb) < P["edge_quiet_min"]:
+            if x[3] == "restart": continue          # a restart without a clean gap is a natural repeat, not a retake
+            y[4] = "[tight edge] " + y[4]
         ok.append(y)
     cuts = clip_to(sorted(ok), c.kept)
+    lo = det_leftover(c)      # the whole leftover pause replaces smaller candidates inside it (like "pause")
+    cuts = sorted([x for x in cuts if not any(p[0] - 0.15 <= x[0] and x[1] <= p[1] + 0.15 for p in lo)] + lo)
     merged = []
     for m in sorted(mutes, key=lambda m: (c.S.index(m[2]), m[0])):
         if merged and merged[-1][2] == m[2] and m[0] <= merged[-1][1]:
@@ -377,12 +472,14 @@ def report(cfg, cuts, mutes, dump=False, ctx=None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--score", action="store_true"); ap.add_argument("--dump", action="store_true")
+    ap.add_argument("--edl", default="edl.json", help="EDL to read (e.g. edl.pre-review.json for scoring an edited episode)")
+    ap.add_argument("--out", default="detections.json", help="output file in the work dir (use another name to keep a review's detections)")
     a = ap.parse_args()
     import tqconfig; cfg = tqconfig.load(a.config)
     for k, v in tqconfig.show(cfg).get("detect", {}).items(): P[k] = v
     if P["nm_speakers"] is None: P["nm_speakers"] = tqconfig.speakers(cfg)
     sys.path.insert(0, HERE); os.chdir(cfg["work"])
-    c, cuts, mutes = run(cfg)
-    json.dump({"params": P, "cuts": cuts, "mutes": mutes}, open(os.path.join(cfg["work"], "detections.json"), "w"), indent=0)
-    print(f"{len(cuts)} cut candidates, {len(mutes)} mute candidates -> detections.json")
+    c, cuts, mutes = run(cfg, a.edl)
+    json.dump({"params": P, "cuts": cuts, "mutes": mutes}, open(os.path.join(cfg["work"], a.out), "w"), indent=0)
+    print(f"{len(cuts)} cut candidates, {len(mutes)} mute candidates -> {a.out}")
     if a.score: report(cfg, cuts, mutes, a.dump, c)

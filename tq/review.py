@@ -8,7 +8,7 @@
 # Extra panels: local.json "panels": {"<name>": {"module": "<path to a .py>", "title": "<tab label>"}} serves another
 # local tool on this same port under /<name>/ and adds its tab. The module has mount(context) -> a
 # BaseHTTPRequestHandler subclass (context: episode, config, work, media_root); it sees paths without the /<name> prefix.
-import json, os, sys, io, wave, argparse, threading, subprocess, importlib.util
+import json, os, sys, io, wave, argparse, threading, subprocess, importlib.util, shutil
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import numpy as np
@@ -150,6 +150,16 @@ class Episode:
                 it["kind"] == "manual" or it["group"] == "user"
                 or (it["group"] == "edl" and (it["verify"] != "pass" or (r and r["status"] == "flag")))
                 or (it["group"] in ("det", "mute") and it["risk"] == "medium"))
+        # rules learned from the editor's earlier reviews (tq/learn_review.py -> show.json "review"):
+        # quiet = never asked about (default kept, no Listen stop); flip = the other choice is the default
+        L = tqconfig.show(self.cfg).get("review") or {}
+        match = lambda it, r: (it["group"], it["kind"], it["default"]) == (r["group"], r["kind"], r["default"])
+        seen = set(self.R.get("seen") or [])
+        for it in items:
+            if any(match(it, r) for r in L.get("quiet", [])): it["learned"] = "quiet"; it["look"] = False
+            elif any(match(it, r) for r in L.get("flip", [])):
+                it["learned"] = "flip"; it["default0"] = it["default"]; it["default"] = "keep" if it["default"] != "keep" else ("mute" if it["group"] == "mute" else "cut")
+            if it["id"] in seen: it["seen"] = True
         for u in self.R.get("user_cuts", []):
             items.append(self.user_item(u))
         for it in items:
@@ -208,12 +218,32 @@ class Episode:
         words = [{"s": round(w["s"], 3), "e": round(w["e"], 3), "w": w["raw"], "spk": w["spk"]} for w in self.words if w["e"] > a and w["s"] < b]
         return {"a": a, "b": b, "bin": bin_s, "peaks": peaks, "thr": thr, "words": words}
 
+    def tl_map(self):
+        """source second -> timeline second of the placed plan (tq/tltime.py), or where the edit continues if that
+        moment is cut; None without a plan.json. What the editor sees in Premiere if the plan is placed as it stands."""
+        try:
+            import tltime
+            fps, M = tltime.mapping(self.cfg)
+        except Exception:
+            return lambda t: None
+        def f(t):
+            x = t * fps; nxt = None
+            for i, s, d, _ in M:
+                if i <= x < i + d: return round((s + (x - i)) / fps, 2)
+                if i > x and (nxt is None or i - x < nxt[0]): nxt = (i - x, s / fps)
+            return round(nxt[1], 2) if nxt else None
+        return f
+
     def data(self):
         c = self.cfg
         PAL = ["#5fb37c", "#a487f0", "#f0a35e", "#5ea8f0", "#e06c8c", "#c9c95a"]
         spk = [{"id": s, "name": tqconfig.speaker(c, s).get("name", s), "color": tqconfig.speaker(c, s).get("color") or PAL[i % len(PAL)]}
                for i, s in enumerate(self.S)]
-        return {"episode": c["episode"], "speakers": spk, "items": self.items, "chapters": c.get("chapters", []), "shorts": c.get("shorts", []),
+        tl = self.tl_map()
+        for it in self.items: it["tl"] = tl(it["a"])
+        # kept: what the EDL keeps (the Listen tab plays the edit from it, with every decision applied on top)
+        return {"episode": c["episode"], "speakers": spk, "items": self.items, "kept": [[round(a, 3), round(b, 3)] for a, b in self.kept],
+                "chapters": c.get("chapters", []), "shorts": c.get("shorts", []),
                 "cold_open": c.get("cold_open_frames", []), "cold_open_options": c.get("cold_open_options", []), "show": c["show"], "saved_at": self.R.get("saved_at")}
 
     def wav(self, a, b, cut=None, mute=None, solo=None):
@@ -250,7 +280,11 @@ class Episode:
         with self.lock:
             dec = {}
             user = [u for u in body.get("user_cuts", []) if u["b"] - u["a"] >= 0.03]
-            self.items = [it for it in self.items if it["group"] != "user"] + [self.user_item(u) for u in user]
+            # your own cuts are rebuilt from the body: give them their words and check again, as _items does (without
+            # ctx the page's Cuts list throws and the Cold open / Chapters / Shorts tabs never draw)
+            mine = [self.user_item(u) for u in user]
+            for it in mine: it["ctx"] = self.ctx(it["a"], it["b"]); it["check"] = self.check(it["a"], it["b"])
+            self.items = sorted([it for it in self.items if it["group"] != "user"] + mine, key=lambda x: x["a"])
             by_id = {it["id"]: it for it in self.items}
             edits = body.get("edits", {}); fades = body.get("fades", {})
             for iid, action in body.get("decisions", {}).items():
@@ -258,15 +292,29 @@ class Episode:
                 if not it or it["group"] == "user": continue
                 it["decision"] = action
                 dec[iid] = {"action": action, "group": it["group"], "kind": it["kind"], "spk": it["spk"], "a": it["a"], "b": it["b"],
-                            "default": it["default"]}
+                            "default": it["default"], "risk": it.get("risk"),
+                            **({"default0": it["default0"], "learned": it["learned"]} if it.get("default0") else {})}
                 if iid in fades: it["fade"] = dec[iid]["fade"] = int(fades[iid])
                 else: it.pop("fade", None)
                 if iid in edits:
                     it["a2"], it["b2"] = edits[iid]; dec[iid]["a2"], dec[iid]["b2"] = edits[iid]
                 else: it.pop("a2", None); it.pop("b2", None)
+            # keep every saved decision whose item is not in this panel any more. After build_edl applies review.json the
+            # rebuilt EDL shows those cuts as new "review" items with new ids, so the panel never sends the old ids back;
+            # dropping them would lose the editor's earlier decisions on the next build_edl.
+            for iid, d in (self.R.get("decisions") or {}).items():
+                if iid not in by_id and iid not in dec: dec[iid] = d
             import datetime
-            self.R = {"decisions": dec, "user_cuts": user, "saved_at": datetime.datetime.now().isoformat(timespec="seconds")}
-            json.dump(self.R, open(os.path.join(self.W, "review.json"), "w"), indent=1)
+            seen = sorted(set(self.R.get("seen") or []) | set(body.get("seen") or []))   # items the editor visited
+            for it in self.items:
+                if it["id"] in seen: it["seen"] = True
+            self.R = {"decisions": dec, "user_cuts": user, "seen": seen, "saved_at": datetime.datetime.now().isoformat(timespec="seconds")}
+            # the panel autosaves on every action: write atomically (a crash mid-write never leaves a broken file) and
+            # keep the version before it as review.prev.json
+            p = os.path.join(self.W, "review.json"); tmp = p + ".tmp"
+            with open(tmp, "w") as f: json.dump(self.R, f, indent=1); f.flush(); os.fsync(f.fileno())
+            if os.path.exists(p): shutil.copyfile(p, os.path.join(self.W, "review.prev.json"))
+            os.replace(tmp, p)
             changed = []
             for key in ("chapters", "shorts"):
                 if key in body and body[key] != self.cfg.get(key):
@@ -316,6 +364,7 @@ def handler(ep, panels=None):
                 if u.path == "/panels": return self.send(200, json.dumps([{"name": n, "title": p["title"]} for n, p in panels.items()]).encode(), "application/json")
                 if u.path == "/settings": return self.send(200, json.dumps(ST.read(ep.cfg)).encode(), "application/json")
                 if u.path == "/youtube": return self.send(200, json.dumps(ST.youtube(ep.cfg, q.get("target"))).encode(), "application/json")
+                if u.path == "/yt_parts": return self.send(200, json.dumps(ST.yt_parts(ep.cfg)).encode(), "application/json")
                 if u.path == "/job": return self.send(200, json.dumps(ST.JOB.state()).encode(), "application/json")
                 if u.path == "/data": return self.send(200, json.dumps(ep.data()).encode(), "application/json")
                 if u.path == "/audio":
@@ -337,11 +386,13 @@ def handler(ep, panels=None):
                 self.send(500, str(e).encode(), "text/plain")
         def do_POST(self):
             if self.panel("do_POST"): return
-            if self.path not in ("/save", "/settings", "/run"): return self.send(404, b"", "text/plain")
+            if self.path not in ("/save", "/settings", "/run", "/youtube", "/yt_parts"): return self.send(404, b"", "text/plain")
             n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
             try:
                 if self.path == "/save": r = ep.save(body)
                 elif self.path == "/settings": r = ST.write(ep.cfg, body)
+                elif self.path == "/yt_parts": r = ST.yt_parts_write(ep.cfg, body)
+                elif self.path == "/youtube": r = ST.youtube(ep.cfg, body.get("target"), bool(body.get("read")))
                 else: r = ST.run(ep.cfg, body, after_rebuild=lambda: ep.__init__(ep.cfg_path))
             except Exception as e: r = {"ok": False, "error": str(e)}
             self.send(200, json.dumps(r).encode(), "application/json")
@@ -355,4 +406,14 @@ if __name__ == "__main__":
           f"{sum(1 for i in ep.items if i['group']=='det')} candidates, {sum(1 for i in ep.items if i['group']=='mute')} mutes)", flush=True)
     panels = load_panels(ep)
     print(f"review panel: http://127.0.0.1:{a.port}" + "".join(f"   {p['title']}: /{n}/" for n, p in panels.items()), flush=True)
-    ThreadingHTTPServer(("127.0.0.1", a.port), handler(ep, panels)).serve_forever()
+    # Python sets SO_REUSEADDR, which on Windows lets a SECOND panel bind the same port while the first keeps answering
+    # (a new panel started while an old one still held the port: the browser got the old episode). Bind exclusively and say so.
+    class _Srv(ThreadingHTTPServer):
+        allow_reuse_address = False
+        def server_bind(self):
+            import socket
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"): self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+    try: srv = _Srv(("127.0.0.1", a.port), handler(ep, panels))
+    except OSError: sys.exit(f"port {a.port} is taken (another review panel still running?) - stop it or pass --port {a.port + 1}")
+    srv.serve_forever()

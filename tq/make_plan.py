@@ -119,6 +119,12 @@ for it in ([BG] if BG else [])+[SBG[s] for s in S if s in SBG]+([PR["divider"]] 
     names[it["key"]]=it["name"]
     if it.get("label") is not None: temp[it["key"]]=it["label"]
 layout_tracks=([BG["track"]] if BG else [])+[SBG[s]["track"] for s in S if s in SBG]+[TRK["solo"][s] for s in S]+[TRK["split"][s] for s in S]
+def _split_tf(s):
+    """Show split transforms for speaker s, with the episode's own values on top: episode premiere.split_params =
+    {speaker: {param name: value}} (e.g. {"<id1>": {"Crop Right": 50.4}, "<id2>": {"Crop Left": 50.1}} so both bodies sit
+    under the black bar between the halves; the right crop changes per episode with how people sit)."""
+    over=(EPR.get("split_params") or {}).get(s,{})
+    return [dict(x,value=over[x["param"]]) if x.get("param") in over else x for x in PR["split_transforms"][s]]
 spec=dict(
   fps=FPS, speakers=S, names=names, labels=labels, temp_labels=temp,
   layout_tracks=layout_tracks, audio_tracks=[TRK["audio"][s] for s in S],
@@ -127,7 +133,7 @@ spec=dict(
   divider=dict(track=PR["divider"]["track"],item=PR["divider"]["key"]) if PR.get("divider") else None,
   layout_transition=PR.get("layout_transition"),
   speaker_tracks=[TRK["solo"][s] for s in S]+[TRK["split"][s] for s in S],
-  split_transforms={TRK["split"][s]:PR["split_transforms"][s] for s in S if s in PR.get("split_transforms",{})},
+  split_transforms={TRK["split"][s]:_split_tf(s) for s in S if s in PR.get("split_transforms",{})},
   outro_slide=PR.get("outro_slide"),
   nests=[dict(key=k,name=n["nest"],track=n["track"],audio_track=n.get("audio_track"),level_db=n.get("level_db")) for k,n,v in (("intro_nest",NI,intro_nest),("outro_nest",NO,outro_nest)) if n and v],
   remove_before_nests=dict(names=list(dict.fromkeys(PR.get("nest_shell_items",[])+[c["item"] for c in loose])),tracks=list(dict.fromkeys(PR.get("nest_shell_tracks",[])+[c["track"] for c in loose]))),

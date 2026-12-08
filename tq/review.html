@@ -55,6 +55,27 @@
   input.num { width:90px; }
   .help { color:var(--dim); font-size:12px; }
   kbd { background:#2a2d33; border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px; }
+  .lsmap { position:relative; height:22px; background:var(--panel); border:1px solid var(--line); border-radius:6px; margin:8px 0 12px; cursor:pointer; }
+  .lsmap i { position:absolute; top:3px; width:3px; height:14px; border-radius:1px; background:#555; margin-left:-1px; }
+  .lsmap i.d-cut { background:var(--cut); } .lsmap i.d-keep { background:var(--keep); } .lsmap i.d-mute { background:var(--mute); } .lsmap i.cov { background:#3a3d44; height:6px; top:7px; }
+  .lsmap i.on { outline:2px solid #fff; z-index:2; height:18px; top:1px; }
+  .lsbox { background:var(--panel); border:1px solid var(--line); border-left:6px solid var(--line); border-radius:8px; padding:12px 14px; position:relative; }
+  .lsbox.d-cut { border-left-color:var(--cut); } .lsbox.d-keep { border-left-color:var(--keep); } .lsbox.d-mute { border-left-color:var(--mute); }
+  .lsbox .ctx { font-size:17px; margin:8px 0; line-height:1.6; } .lsbox .what { font-size:15px; }
+  .lsdec { position:absolute; right:14px; top:10px; font-weight:700; letter-spacing:.05em; }
+  .lsbox.d-cut .lsdec { color:var(--cut); } .lsbox.d-keep .lsdec { color:var(--keep); } .lsbox.d-mute .lsdec { color:var(--mute); }
+  .lsbtns { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+  .lsbtns .cut.on { background:var(--cut); border-color:var(--cut); } .lsbtns .keepb.on { background:var(--keep); border-color:var(--keep); }
+  .lswrap { resize:vertical; overflow:hidden; height:200px; min-height:90px; max-height:600px; margin:12px 0 6px; border-radius:6px; background:#111316; border:1px solid var(--line); }
+  #lsWave { width:100%; height:100%; display:block; cursor:pointer; }
+  #listen .lsbox { padding:16px 20px; } #listen .lsbox .meta { font-size:15px; } #listen .lsdec { font-size:18px; top:14px; right:20px; }
+  #listen .lsbox .ctx { font-size:24px; line-height:1.55; } #listen .lsbox .what { font-size:19px; }
+  #listen .lsbtns .btn { font-size:15px; padding:9px 16px; } #listen .lsmap { height:32px; } #listen .lsmap i { height:24px; width:4px; } #listen .lsmap i.on { height:28px; }
+  #listen .summary, #listen .filters { font-size:14px; }
+  main:has(> .panelframe:not([hidden])) { max-width:none; padding:0; }
+  .panelframe iframe { display:block; width:100%; height:calc(100vh - 52px); border:0; }
+  main:has(> #listen:not([hidden])) { max-width:1500px; }
+  main:has(> #youtube:not([hidden])) { max-width:1700px; }   /* two wide columns: description parts | full description */
   .editor { grid-column:1 / -1; border-top:1px solid var(--line); padding-top:8px; }
   .ebar .grp { display:inline-flex; gap:2px; align-items:center; background:#24262b; border-radius:7px; padding:2px 4px; }
   .btn.on { background:var(--accent); border-color:var(--accent); color:#fff; }
@@ -94,8 +115,8 @@
 <header>
   <h1 id="title">TQ review</h1>
   <div class="tabs" id="tabs">
-    <button data-tab="cuts" class="on">Cuts</button><button data-tab="cold">Cold open</button>
-    <button data-tab="chapters">Chapters</button><button data-tab="shorts">Shorts</button><button data-tab="settings">Settings</button><button data-tab="youtube">YouTube</button>
+    <button data-tab="cuts" class="on">Cuts</button><button data-tab="listen">Listen</button><button data-tab="cold">Cold open</button>
+    <button data-tab="shorts">Shorts</button><button data-tab="settings">Settings</button><button data-tab="youtube">YouTube</button>
   </div>
   <span class="spacer"></span>
   <span id="status">loading...</span>
@@ -119,8 +140,8 @@
       Editor open: <kbd>Space</kbd> play / pause (resumes where it stopped; click the waveform to play from there) · <kbd>L</kbd> loop it · <kbd>←</kbd>/<kbd>→</kbd> end ±1 frame · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame · <kbd>+</kbd>/<kbd>-</kbd> zoom · <kbd>[</kbd>/<kbd>]</kbd> scroll · <kbd>Tab</kbd> next cut in the row · <kbd>C</kbd>/<kbd>M</kbd> draw another cut/mute · <kbd>Del</kbd> delete one of yours</div>
     <div id="list"></div>
   </section>
+  <section id="listen" hidden></section>
   <section id="cold" hidden></section>
-  <section id="chapters" hidden></section>
   <section id="shorts" hidden></section>
   <section id="settings" hidden></section>
   <section id="youtube" hidden></section>
@@ -138,7 +159,19 @@ const fmt = (t) => { t = Math.max(0, t); const m = Math.floor(t / 60), s = (t - 
 const parseT = (v) => { v = String(v).trim(); if (v.includes(":")) { const [m, s] = v.split(":"); return (+m) * 60 + (+s); } return +v; };
 const PAD = 2.5;
 
-function setDirty(d) { dirty = d; $("#status").textContent = d ? "unsaved changes" : (D.saved_at ? `saved ${D.saved_at}` : "nothing saved yet"); }
+// Autosave: every change is saved on its own 0.4 s after it is made (one save at a time; a change made while a save
+// runs is saved right after it). The server writes review.json atomically and keeps the version before as review.prev.json.
+let saveTm = 0, saving = null, ver = 0;
+function setDirty(d) {
+  dirty = d; $("#status").textContent = d ? "saving..." : (D.saved_at ? `saved ${D.saved_at}` : "nothing saved yet");
+  if (d) { ver++; clearTimeout(saveTm); saveTm = setTimeout(autosave, 400); }
+}
+async function autosave() {
+  if (saving) { await saving.catch(() => {}); if (!dirty) return; }
+  saving = save().catch(e => { $("#status").textContent = "AUTOSAVE FAILED: " + e + " (press Save)"; dirty = true; });
+  await saving; saving = null;
+}
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 function play(url, owner) { if (typeof PL !== "undefined") { PL.loop = null; PL.loopId = null; PL.stop(); } player.src = url; player._owner = owner || null; player.play(); }
 // Space = play / pause. Paused editor playback resumes where it stopped; the row player resumes its clip.
 const pausedAt = {};
@@ -163,6 +196,7 @@ function grpParams(grp) {
 const span = (grp) => [Math.min(...grp.map(it => edges(it)[0])), Math.max(...grp.map(it => edges(it)[1]))];
 function playGroup(grp, edited) {
   const [a, b] = span(grp);
+  if (grp.some(x => !x.seen)) { grp.forEach(x => x.seen = true); setDirty(true); }   // heard = seen (tq/learn_review.py counts only these)
   play(`/audio?a=${a - PAD}&b=${b + PAD}` + (edited ? grpParams(grp) : ""), gid(grp) + (edited ? ":e" : ":o"));
 }
 const isMuteKind = (it) => it.group === "mute" || (it.group === "user" && it.kind === "mute");
@@ -215,7 +249,7 @@ function renderCuts() {
 }
 const esc = s => String(s).replace(/</g, "&lt;");
 function whatOf(it) {
-  const gone = it.ctx.filter(w => w.in).map(w => w.w);
+  const gone = (it.ctx || []).filter(w => w.in).map(w => w.w);
   const verb = isMuteKind(it) ? `mutes ${it.spk}:` : "removes";
   const what = gone.length && !(gone.length === 1 && gone[0] === "(sound)") ? `${verb} "<b>${esc(gone.join(" "))}</b>"` : `${verb}: sound, no words`;
   // the pause next to the cut is trimmed too: say how much really goes, so it isn't extended by hand
@@ -242,7 +276,7 @@ function failOf(it) {
 }
 function ctxOf(grp) {   // context words of the whole group; a word is struck if any active cut in the group removes it
   const m = new Map();
-  for (const it of grp) for (const w of it.ctx) {
+  for (const it of grp) for (const w of (it.ctx || [])) {
     const key = w.t + "|" + w.w, on = w.in && it.decision !== "keep", o = m.get(key);
     if (!o) m.set(key, { ...w, in: w.in, on }); else { o.in = o.in || w.in; o.on = o.on || on; }
   }
@@ -639,11 +673,12 @@ let D0 = null;   // chapters / shorts / cold open as loaded, for the reset butto
 const tIn = (k, v) => `<input class="num" type="text" data-k="${k}" value="${fmt(v)}">`;
 const txt = (k, v) => `<input type="text" data-k="${k}" value="${String(v).replace(/"/g, "&quot;")}">`;
 function renderAll() {
-  renderCuts();
-  renderTable("chapters", D.chapters, [
-    { h: "Start", k: "t", render: r => tIn("t", r[0]), set: (r, v) => r[0] = +parseT(v).toFixed(2) },
-    { h: "Title", k: "x", render: r => txt("x", r[1]), set: (r, v) => r[1] = v }],
-    r => play(`/audio?a=${r[0]}&b=${r[0] + 8}`), () => [D.show.start, "New chapter"]);
+  // each tab draws on its own: one that throws must not leave the others empty
+  try { renderCuts(); } catch (e) { console.error("Cuts tab:", e); $("#list").textContent = "The cut list could not be drawn: " + e; }
+  try { renderRest(); } catch (e) { console.error(e); }
+}
+function renderRest() {
+  // no Chapters tab: the chapters are the chapter markers on the episode's sequence in Premiere (YouTube tab)
   renderTable("shorts", D.shorts, [
     { h: "Start", k: "a", render: r => tIn("a", r[0]), set: (r, v) => r[0] = +parseT(v).toFixed(2) },
     { h: "End", k: "b", render: r => tIn("b", r[1]), set: (r, v) => r[1] = +parseT(v).toFixed(2) },
@@ -674,61 +709,177 @@ function renderAll() {
 }
 
 async function save() {
+  clearTimeout(saveTm); const v0 = ver;
   const decisions = {}, edits = {}, fades = {}, user_cuts = [];
   D.items.forEach(it => {
     if (it.group === "user") { user_cuts.push({ a: it.a, b: it.b, spk: it.spk, kind: it.kind || "cut", decision: it.decision, ...(it.anchor ? { anchor: it.anchor } : {}), ...(it.fade != null ? { fade: it.fade } : {}) }); return; }
     decisions[it.id] = it.decision; if (isEdited(it)) edits[it.id] = [it.a2, it.b2]; if (it.fade != null) fades[it.id] = it.fade;
   });
   const r = await fetch("/save", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decisions, edits, fades, user_cuts, chapters: D.chapters, shorts: D.shorts, cold_open: D.cold_open }) }).then(r => r.json());
-  D.saved_at = r.saved_at; setDirty(false);
+    body: JSON.stringify({ decisions, edits, fades, user_cuts, seen: D.items.filter(x => x.seen).map(x => x.id), chapters: D.chapters, shorts: D.shorts, cold_open: D.cold_open }) }).then(r => r.json());
+  D.saved_at = r.saved_at;
+  if (ver !== v0) { saveTm = setTimeout(autosave, 400); return; }   // changed while saving: save again
+  dirty = false;
   $("#status").textContent = `saved ${r.saved_at} · ${r.changed_from_default} changed from default · ${r.edited} edited · ${r.user_cuts} your cuts` + (r.config_changed.length ? ` · config: ${r.config_changed.join(", ")}` : "");
 }
 
 // ---------------------------------------------------------------- YouTube tab: chapter lines from the Premiere markers
 let ytText = null, ytBusy = false;
+// The chapters are the chapter markers (plain markers, no length; not SHORT / COLD OPEN) on the EPISODE's own final
+// sequence in Premiere, read by its name: never whichever sequence happens to be open.
+let YT = null, chSeq = 0;
+const ytWhere = r => r.source === "premiere" ? `on "${r.sequence}", read from Premiere just now`
+  : r.source === "saved" ? `on "${r.sequence}", as last read from Premiere (${r.read_at})` + (r.error ? ` · ${r.error}` : "")
+  : `from the markers the pipeline placed (plan.json): Premiere could not be read (${r.error || "no read yet"}), so your own marker changes are NOT in it`;
+async function ytFetch(read) {
+  return fetch("/youtube", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read }) }).then(r => r.json());
+}
+function ytDraw(r) {
+  const changed = ytText !== null && r.text !== ytText; ytText = r.text;
+  $("#ytText").value = r.text; $("#ytText").rows = Math.max(6, r.text.split("\n").length + 1);
+  $("#ytInfo").textContent = `${r.count} chapters · markers ${ytWhere(r)} · checked ${r.at}` + (changed ? " · updated just now" : "");
+  $("#ytInfo").style.color = r.source === "plan" ? "var(--mute)" : "";
+  $("#ytWarn").textContent = r.warnings.join(" · "); ytFullDraw();
+}
 async function ytLoad() {
   if (ytBusy) return; ytBusy = true;
-  try {
-    const r = await fetch("/youtube").then(r => r.json());
-    const changed = ytText !== null && r.text !== ytText; ytText = r.text;
-    $("#ytText").value = r.text; $("#ytText").rows = Math.max(6, r.text.split("\n").length + 1);
-    $("#ytInfo").textContent = (r.source === "premiere" ? `From the markers of "${r.sequence}" in Premiere` : r.source === "saved" ? `Premiere is not connected: this is the list last read from it (${r.saved_at})` : `Premiere is not connected and no list was read from it yet: from the cut list, without your own cuts`) +
-      ` · ${r.count} chapters · checked ${r.at}` + (changed ? " · updated just now" : "");
-    $("#ytInfo").style.color = r.source === "premiere" ? "" : "var(--mute)";
-  } catch (e) { $("#ytInfo").textContent = "could not read the chapters: " + e; }
+  try { const r = await ytFetch(true); YT = r; ytDraw(r); }
+  catch (e) { $("#ytInfo").textContent = "could not read the chapters: " + e; }
   ytBusy = false;
+}
+// The description is built from parts: this episode's description, the show paragraph, the links, the heading line
+// and the chapters. Text parts autosave (episode parts to the episode config, show parts to show.json "youtube").
+let YP = null, ypTimer = null;
+const TA = 'style="width:100%;box-sizing:border-box;background:#111316;color:inherit;border:1px solid var(--line);border-radius:6px;padding:10px 12px;font:14px/1.6 system-ui;resize:vertical"';
+const TAM = TA.replace("system-ui", "ui-monospace,Consolas,monospace");
+function ytFull() {
+  const P = YP || {}, ch = $("#ytText") ? $("#ytText").value : "";
+  const links = [P.show_links, P.ep_links].map(x => (x || "").trim()).filter(Boolean).join("\n");
+  const chap = ch.trim() ? [(P.heading || "").trim(), ch.trim()].filter(Boolean).join("\n\n") : "";
+  return [P.description, P.about, links, chap].map(x => (x || "").trim()).filter(Boolean).join("\n\n");
+}
+// one <p> per line, an empty <p> per blank line: Spotify's editor then shows the same lines and gaps as YouTube
+const ytHtml = t => t.split("\n").map(x => x.trim() ? "<p>" + esc(x) + "</p>" : "<p><br></p>").join("");
+async function ytCopyText(btn, text) {
+  let ok = true;
+  try { await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([ytHtml(text)], { type: "text/html" }) })]); }
+  catch (e) { try { await navigator.clipboard.writeText(text); } catch (e2) { ok = false; } }
+  const l = btn.textContent; btn.textContent = ok ? "Copied" : "Copy failed: select and Ctrl+C"; setTimeout(() => btn.textContent = l, 1500);
+}
+// tags: show-wide first, then this episode's; duplicates (any case) dropped. YouTube counts 500 characters for all tags,
+// commas included, and a tag with a space counts 2 more (it is quoted).
+function ytTags() {
+  const P = YP || {}, seen = new Set(), out = [];
+  for (const t of [P.show_tags, P.ep_tags].join(",").split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
+    const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(t); }
+  }
+  return out;
+}
+function ytTagDraw() {
+  const el = $("#ytTagInfo"); if (!el) return; const t = ytTags();
+  const n = t.reduce((a, x) => a + x.length + (/\s/.test(x) ? 2 : 0), 0) + Math.max(0, t.length - 1);
+  const long = t.filter(x => x.length > 30);
+  el.textContent = `${t.length} tags · ${n} / 500 characters` + (n > 500 ? " · over YouTube's limit" : "") + (long.length ? ` · over 30 chars: ${long.join(", ")}` : "");
+  el.style.color = n > 500 ? "var(--warn,#e0a030)" : "";
+}
+// every box in the YouTube tab is as tall as its text (no scrolling inside a box), at least its starting height;
+// a box the editor dragged taller keeps that height. Wide layout: the two columns get more of the screen.
+function ytFit(t) {
+  if (!t || t.tagName !== "TEXTAREA") return;
+  const min = +(t.dataset.min || (t.dataset.min = t.offsetHeight || 0)), user = +(t.dataset.user || 0);
+  t.style.height = "auto"; t.style.height = Math.max(min, user, t.scrollHeight + 4) + "px";
+}
+function ytFitAll() { document.querySelectorAll("#youtube textarea").forEach(ytFit); }
+function ytFullDraw() {
+  ytTagDraw(); ytFitAll();
+  const f = $("#ytFull"); if (!f) return; const t = ytFull(); f.value = t;
+  f.style.height = "auto"; f.style.height = (f.scrollHeight + 4) + "px";   // as tall as its text: no scrolling inside the box
+  $("#ytFullInfo").textContent = `${t.length} / 5000 characters` + (t.length > 5000 ? " · over YouTube's limit" : "");
+  $("#ytFullInfo").style.color = t.length > 5000 ? "var(--warn,#e0a030)" : "";
+}
+function ypSave() {
+  clearTimeout(ypTimer); $("#ypState").textContent = "unsaved";
+  ypTimer = setTimeout(async () => {
+    const r = await fetch("/yt_parts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(YP) }).then(r => r.json()).catch(e => ({ ok: false, error: String(e) }));
+    $("#ypState").textContent = r.ok ? `saved ${new Date().toLocaleTimeString()}` : "could not save: " + (r.error || "");
+  }, 600);
 }
 function ytShow(on) {
   if (!on) return;
   const el = $("#youtube");
   if (!el.dataset.built) {
     el.dataset.built = 1;
-    el.innerHTML = `<div class="card" style="max-width:820px"><h3>YouTube chapters<small>read from the timeline when you open this tab or press Refresh now</small></h3>
-      <textarea id="ytText" readonly spellcheck="false" style="width:100%;box-sizing:border-box;background:#111316;color:inherit;border:1px solid var(--line);border-radius:6px;padding:10px 12px;font:14px/1.6 ui-monospace,Consolas,monospace;resize:vertical"></textarea>
-      <div class="acts"><button class="btn primary" id="ytCopy">Copy</button><button class="btn" id="ytRefresh">Refresh now</button><span class="help" id="ytInfo"></span></div>
-      <div class="help" style="margin-top:8px">One line per chapter marker (plain markers; SHORT and COLD OPEN ranges are left out). After moving or renaming a marker in Premiere, press Refresh now. Click the text to select it all.</div></div>`;
+    const part = (id, title, sub, ta, help) => `<div class="card" style="margin-bottom:12px"><h3>${title}<small>${sub}</small></h3>${ta}
+      <div class="acts"><button class="btn" data-copy="${id}">Copy</button>${help ? `<span class="help">${help}</span>` : ""}</div></div>`;
+    el.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:12px;align-items:start">
+      <div>
+        ${part("ypDesc", "Description", "this episode", `<textarea id="ypDesc" rows="8" ${TA} placeholder="What this episode is about"></textarea>`)}
+        ${part("ypAbout", "About the show", "every episode · show-wide", `<textarea id="ypAbout" rows="4" ${TA}></textarea>`)}
+        <div class="card" style="margin-bottom:12px"><h3>Links<small>one per line</small></h3>
+          <label class="help">Every episode (show-wide)</label><textarea id="ypShowLinks" rows="2" ${TAM}></textarea>
+          <label class="help" style="display:block;margin-top:8px">This episode only (an article referenced, a guest's site, ...)</label><textarea id="ypEpLinks" rows="2" ${TAM} placeholder="Article referenced: https://..."></textarea>
+          <div class="acts"><button class="btn" data-copy="links">Copy</button></div></div>
+        <div class="card" style="margin-bottom:12px"><h3>Tags<small>YouTube's tag field, not the description · comma-separated</small></h3>
+          <div class="help" style="margin-bottom:8px">Tags help most when words in the video are commonly misspelled (names, products); otherwise they play a minimal role in search. Put the misspellings here.</div>
+          <label class="help">Every episode (show-wide)</label><textarea id="ypShowTags" rows="2" ${TA} placeholder="show name, channel name, ..."></textarea>
+          <label class="help" style="display:block;margin-top:8px">This episode only</label><textarea id="ypEpTags" rows="3" ${TA} placeholder="topic, guest name, common misspellings, ..."></textarea>
+          <div class="acts"><button class="btn" data-copy="tags">Copy tags</button><span class="help" id="ytTagInfo"></span></div></div>
+        <div class="card"><h3>Chapters<small>the chapter markers on the episode's sequence in Premiere</small></h3>
+          <label class="help">Line above the chapters (show-wide)</label><input type="text" id="ypHeading" style="width:100%;box-sizing:border-box;margin-bottom:8px">
+          <textarea id="ytText" readonly spellcheck="false" ${TAM}></textarea>
+          <div class="acts"><button class="btn" data-copy="chapters">Copy</button><button class="btn" id="ytRefresh">Read the sequence again</button><span class="help" id="ytInfo"></span></div>
+          <div class="help" style="margin-top:6px;color:var(--warn,#e0a030)" id="ytWarn"></div>
+          <div class="help" style="margin-top:8px">Move, rename, add or delete chapter markers in Premiere, then press Read the sequence again.</div></div>
+      </div>
+      <div class="card"><h3>Full description<small>everything above, in order, ready to paste</small></h3>
+        <textarea id="ytFull" readonly ${TA}></textarea>
+        <div class="acts"><button class="btn primary" data-copy="full">Copy full description</button><span class="help" id="ytFullInfo"></span></div>
+        <div class="help" style="margin-top:6px">Built from the parts on the left; edit those, not this box. Every Copy button puts plain lines (YouTube) and one paragraph per line (Spotify) on the clipboard, so one paste looks the same on both. <span id="ypState"></span></div></div>
+    </div>`;
+    const bind = (id, key) => { const t = $("#" + id); t.oninput = () => { YP[key] = t.value; ypSave(); ytFullDraw(); }; };
+    // remember a height the editor drags a box to (the native resize handle), so refitting never shrinks it back
+    el.querySelectorAll("textarea").forEach(t => t.addEventListener("mouseup", () => { const h = t.offsetHeight; if (Math.abs(h - parseFloat(t.style.height || 0)) > 2) t.dataset.user = h; }));
+    window.addEventListener("resize", ytFitAll);
+    bind("ypDesc", "description"); bind("ypAbout", "about"); bind("ypShowLinks", "show_links"); bind("ypEpLinks", "ep_links"); bind("ypHeading", "heading"); bind("ypShowTags", "show_tags"); bind("ypEpTags", "ep_tags");
     $("#ytText").onclick = e => e.target.select();
     $("#ytRefresh").onclick = ytLoad;
-    $("#ytCopy").onclick = async () => {
-      const t = $("#ytText"); let ok = true;
-      try { await navigator.clipboard.writeText(t.value); } catch (e) { t.select(); ok = document.execCommand("copy"); }
-      $("#ytCopy").textContent = ok ? "Copied" : "Press Ctrl+C"; setTimeout(() => $("#ytCopy").textContent = "Copy", 1500);
-    };
+    el.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => {
+      const k = b.dataset.copy, P = YP || {};
+      const t = k === "full" ? ytFull() : k === "tags" ? ytTags().join(", ") : k === "chapters" ? [(P.heading || "").trim(), $("#ytText").value.trim()].filter(Boolean).join("\n\n")
+        : k === "links" ? [P.show_links, P.ep_links].map(x => (x || "").trim()).filter(Boolean).join("\n") : $("#" + k).value.trim();
+      ytCopyText(b, t);
+    });
+    fetch("/yt_parts").then(r => r.json()).then(p => {
+      YP = p; $("#ypDesc").value = p.description; $("#ypAbout").value = p.about; $("#ypShowLinks").value = p.show_links;
+      $("#ypEpLinks").value = p.ep_links; $("#ypHeading").value = p.heading;
+      $("#ypShowTags").value = p.show_tags || ""; $("#ypEpTags").value = p.ep_tags || ""; ytFullDraw();
+    });
   }
   ytLoad();
 }
 
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+function showTab(b) {
+  if (location.hash !== "#" + b.dataset.tab) history.replaceState(null, "", "#" + b.dataset.tab);   // a reload stays on this tab
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
-  ["cuts", "cold", "chapters", "shorts", "settings", "youtube"].forEach(id => $("#" + id).hidden = id !== b.dataset.tab);
+  document.querySelectorAll("main > section").forEach(sec => sec.hidden = sec.id !== b.dataset.tab);
+  const fr = $("#" + b.dataset.tab + " iframe[data-src]"); if (fr) { fr.src = fr.dataset.src; delete fr.dataset.src; }   // a panel loads the first time it is opened
+  pauseAll(); if (b.dataset.tab === "listen") LS.show(); if (b.dataset.tab === "cuts") renderCuts();
   if (b.dataset.tab === "settings") loadSettings();
   ytShow(b.dataset.tab === "youtube");
-});
-fetch("/panels").then(r => r.json()).then(ps => ps.forEach(p => {   // extra panels served on this port (local.json "panels")
-  const b = document.createElement("button"); b.textContent = p.title + " \u2197"; b.title = "Opens in a new tab";
-  b.onclick = () => window.open("/" + p.name + "/", "_blank"); $("#tabs").append(b);
-})).catch(() => {});
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b));
+fetch("/panels").then(r => r.json()).then(ps => ps.forEach(p => {   // extra panels served on this port (local.json "panels"): a tab of their own
+  const id = "panel-" + p.name, b = document.createElement("button"); b.textContent = p.title; b.dataset.tab = id;
+  const sec = document.createElement("section"); sec.id = id; sec.hidden = true; sec.className = "panelframe";
+  sec.innerHTML = `<iframe data-src="/${p.name}/" title="${esc(p.title)}"></iframe>`;
+  $("main").append(sec); b.onclick = () => showTab(b); $("#tabs").append(b);
+})).then(openHash).catch(() => {});
+// #<tab> in the address opens that tab (a reload keeps it; the Thumbnails page sends you to #panel-thumbs)
+function openHash() {
+  const t = location.hash.slice(1); if (!t || !D) return;
+  const b = [...document.querySelectorAll("#tabs button")].find(x => x.dataset.tab === t);
+  if (b && !b.classList.contains("on")) showTab(b);
+}
 document.querySelectorAll(".filters input, .filters select").forEach(x => x.onchange = () => { sel = 0; renderCuts(); });
 $("#save").onclick = save;
 const spaceOnButton = (e) => { if (e.key === " " && e.target && e.target.tagName === "BUTTON") { e.preventDefault(); } };
@@ -737,6 +888,7 @@ document.addEventListener("click", e => { const b = e.target.closest && e.target
 document.addEventListener("keydown", e => {
   if (e.key === " " && e.target && e.target.tagName === "BUTTON") e.target.blur();
   if (e.ctrlKey && e.key === "s") { e.preventDefault(); save(); return; }
+  if (!$("#listen").hidden) { if (e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT" && LS.key(e)) e.preventDefault(); return; }
   if ($("#cuts").hidden || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   const grp = GROUPS[sel]; if (!grp) return;
   if (openId === gid(grp) && edKey && edKey(e)) { e.preventDefault(); return; }
@@ -753,6 +905,234 @@ document.addEventListener("keydown", e => {
     const allOn = grp.every(x => x.decision !== "keep");
     grp.forEach(x => x.decision = allOn ? "keep" : options(x)[0]); setDirty(true); fillRow(rowEls[grp[0].id]); updateSummary(); }
 });
+// ---------------------------------------------------------------- Listen tab
+// One player of the edit as it stands: the EDL's kept audio with every decision of this panel applied (cuts removed with
+// their fades, mutes silenced). It stops only where a decision is not certain; Y / N decide and the spot replays at once
+// as it will sound. Confident cuts are already in and never stop it. A stop that other cuts already took out (one of
+// yours, or a neighbour you said yes to) is "covered" and skipped, so the next stop never replays what you just removed.
+const IV = {
+  union(L) { const s = L.filter(x => x[1] > x[0]).map(x => [x[0], x[1]]).sort((p, q) => p[0] - q[0]), o = [];
+    for (const x of s) { const l = o[o.length - 1]; if (l && x[0] <= l[1] + 1e-6) l[1] = Math.max(l[1], x[1]); else o.push(x); } return o; },
+  sub(A, B) { const o = []; for (let [a, b] of A) { for (const [x, y] of B) { if (y <= a || x >= b) continue; if (x > a) o.push([a, x]); a = Math.max(a, y); if (a >= b) break; } if (b > a) o.push([a, b]); } return o; },
+  clip(A, s, e) { return A.map(([a, b]) => [Math.max(a, s), Math.min(b, e)]).filter(([a, b]) => b > a); },
+  len(A) { return A.reduce((n, [a, b]) => n + b - a, 0); },
+};
+const LS = {
+  cur: null, W: null, all: false, autoplay: true, autonext: false, raf: 0, win: null, orig: false, decidedNow: false,
+  isStop(it) {
+    if (it.group === "user" || it.kind === "review") return false;   // your own cuts (drawn here, or applied from a saved review)
+    if (this.all) return true;
+    if (it.learned === "quiet") return false;   // learned from earlier reviews: you never change these (show.json "review")
+    return it.look || ((it.group === "det" || it.group === "mute") && it.risk !== "high");
+  },
+  cutSpans(except) { return IV.union(D.items.filter(x => x !== except && isCut(x)).map(edges)); },
+  covered(it) {
+    if (isCut(it) || isMute(it)) return false;
+    const [a, b] = edges(it), c = IV.len(IV.clip(this.cutSpans(it), a, b));
+    return c >= 0.8 * (b - a);
+  },
+  stops() { return D.items.filter(it => this.isStop(it)).sort((p, q) => edges(p)[0] - edges(q)[0]); },
+  // the program around a spot: kept audio (the EDL's, plus any EDL cut you undid) minus every active cut.
+  // override = [item, decision]: hear the spot as if that item were decided otherwise (O = without this cut)
+  program(override) {
+    const dec = it => override && it === override[0] ? override[1] : it.decision;
+    const base = IV.union(D.kept.concat(D.items.filter(x => x.group === "edl").map(x => [x.a, x.b])));
+    const cutItems = D.items.filter(x => dec(x) === "cut");
+    const prog = IV.sub(base, IV.union(cutItems.map(edges)));
+    const mutes = D.items.filter(x => dec(x) === "mute").map(x => ({ a: edges(x)[0], b: edges(x)[1], spk: x.spk }));
+    const fadeAt = t => { const c = cutItems.find(x => Math.abs(edges(x)[1] - t) < 0.02); return (c ? fadeOf(c) : 2) / FR; };
+    return { prog, mutes, fadeAt };
+  },
+  window(it, P) {   // source range holding ~3 s of the edit before the spot and ~2.5 s after it
+    const [a, b] = edges(it); let s = a, e = b;
+    while (s > 0 && a - s < 40 && IV.len(IV.clip(P.prog, s, a)) < 3) s -= 0.25;
+    while (e - b < 40 && IV.len(IV.clip(P.prog, b, e)) < 2.5) e += 0.25;
+    return [Math.max(0, s), e];
+  },
+  async load(s, e) {
+    if (this.W && this.W.a <= s && this.W.b >= e) return this.W;
+    const a = Math.max(0, s - 4), b = e + 8; AC = AC || new AudioContext();
+    const W = { a, b, buf: {} };
+    await Promise.all(SPK().map(async spk => { W.buf[spk] = await AC.decodeAudioData(await fetch(`/audio?a=${a}&b=${b}&solo=${spk}`).then(r => r.arrayBuffer())); }));
+    return this.W = W;
+  },
+  async prep(orig) {   // the window around the current spot, its audio loaded and drawn; null if the spot changed meanwhile
+    const it = this.cur; if (!it) return null;
+    const P = this.program(orig ? [it, "keep"] : null), [s, e] = this.window(it, P);
+    const W = await this.load(s, e); if (it !== this.cur) return null;
+    const pieces = IV.clip(P.prog, s, e).map(([x, y], k) => [x, y, k ? P.fadeAt(x) : 0]);
+    this.win = [s, e, pieces]; this.draw();
+    return { W, pieces, P };
+  },
+  async play(orig) {
+    const it = this.cur; if (!it) return;
+    this.orig = !!orig;
+    const r = await this.prep(orig); if (!r) return;
+    const { W, pieces, P } = r;
+    playPieces(W, pieces, P.mutes);
+    PL.owner = "listen";
+    PL.loop = () => { PL.loop = null; PL.map = null; this.draw(); if (this.autonext && !orig && this.decidedNow) { this.decidedNow = false; this.go(1); } };
+    this.tick();
+  },
+  tick() { cancelAnimationFrame(this.raf); const f = () => { this.draw(); if (PL.map) this.raf = requestAnimationFrame(f); }; this.raf = requestAnimationFrame(f); },
+  go(dir) {
+    const S = this.stops(); if (!S.length) return;
+    let i = this.cur ? S.indexOf(this.cur) : -1;
+    if (i < 0 && this.cur) { const j = S.findIndex(x => edges(x)[0] > edges(this.cur)[0]); i = (j < 0 ? S.length : j) - (dir > 0 ? 1 : 0); }
+    for (let k = i + dir; k >= 0 && k < S.length; k += dir) if (!this.covered(S[k])) return this.select(S[k]);
+  },
+  select(it) { pauseAll(); this.decidedNow = false; this.cur = it; if (it && !it.seen) { it.seen = true; setDirty(true); } this.render(); if (this.autoplay) this.play(); else this.prep(); },
+  decide(d) {
+    const it = this.cur; if (!it) return;
+    it.decision = d === "yes" ? options(it)[0] : "keep"; setDirty(true);
+    this.decidedNow = true; this.render(); this.play();
+  },
+  key(e) {
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey || e.metaKey) return false;
+    if ((e.shiftKey || e.altKey) && (k === "arrowleft" || k === "arrowright")) { this.nudge(e.shiftKey ? 0 : 1, k === "arrowright" ? 1 : -1); return true; }
+    if (e.altKey) return false;
+    if (k === "backspace") { this.resetEdges(); return true; }
+    if (k === "y") this.decide("yes");
+    else if (k === "n") this.decide("no");
+    else if (k === "arrowright" || k === "j") this.go(1);
+    else if (k === "arrowleft" || k === "k") this.go(-1);
+    else if (k === " ") { if (anyPlaying()) { pauseAll(); this.draw(); } else this.play(); }
+    else if (k === "r") this.play();
+    else if (k === "o") this.play(true);
+    else return false;
+    return true;
+  },
+  show() {
+    const el = $("#listen");
+    if (!el.innerHTML) {
+      el.innerHTML = `<div class="filters">
+        <label><input type="checkbox" id="lsAll"> stop at every cut, not only the unsure ones</label>
+        <label><input type="checkbox" id="lsAuto" checked> play when I arrive</label>
+        <label><input type="checkbox" id="lsNext"> after Y / N: hear it, then go on to the next</label></div>
+        <div class="summary" id="lsSum"></div>
+        <div class="lsmap" id="lsMap" title="every stop in the episode: click one to jump there"></div>
+        <div class="lsbox" id="lsBox"></div>
+        <div class="lswrap" title="drag the edges of the outlined spot to move them; click elsewhere to play from there; drag the bottom-right corner to make this taller"><canvas id="lsWave"></canvas></div>
+        <div class="help"><kbd>Y</kbd> cut it (mute, for a mute) &nbsp; <kbd>N</kbd> keep it &nbsp; (both replay the spot as it will sound) &nbsp;·&nbsp; <kbd>→</kbd>/<kbd>J</kbd> next &nbsp; <kbd>←</kbd>/<kbd>K</kbd> previous &nbsp; <kbd>Space</kbd> play / pause &nbsp; <kbd>R</kbd> replay &nbsp; <kbd>O</kbd> hear it without this cut &nbsp; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame &nbsp; <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> end ±1 frame &nbsp; <kbd>Backspace</kbd> original edges &nbsp; (every change saves itself)<br>
+        On the waveform: drag an edge of the outlined spot to move it (snaps to frames, replays when you let go); click anywhere else to play from there; drag the bottom-right corner to make it taller.<br>
+        The player is the edit: about 3 s before the spot to 2.5 s after it, with every cut decided so far taken out (with its fade) and every mute silenced. Your own cut / mute sections: the Cuts tab (<kbd>E</kbd> on the row).</div>`;
+      this.bindWave();
+      $("#lsAll").onchange = e => { this.all = e.target.checked; this.render(); };
+      $("#lsAuto").onchange = e => { this.autoplay = e.target.checked; };
+      $("#lsNext").onchange = e => { this.autonext = e.target.checked; };
+      $("#lsMap").onclick = e => { const t = e.target.closest("[data-i]"); if (t) this.select(D.items[+t.dataset.i]); };
+    }
+    if (this.cur && !D.items.includes(this.cur)) this.cur = null;
+    if (!this.cur) { const S = this.stops().filter(x => !this.covered(x)); this.cur = S[0] || null; }
+    this.render(); this.prep();
+  },
+  render() {
+    const S = this.stops(), it = this.cur, end = Math.max(...D.kept.map(x => x[1]));
+    const open = S.filter(x => !this.covered(x)), cov = S.length - open.length, done = S.filter(x => x.decision !== x.default).length;
+    const auto = D.items.filter(x => !this.isStop(x) && x.group !== "user" && x.decision !== "keep");
+    const n = g => auto.filter(x => x.group === g).length;
+    $("#lsSum").innerHTML = `<b>${open.length} stops</b> where I'm not sure${cov ? ` (and ${cov} more that other cuts already took out: skipped)` : ""} · you changed ${done} of them · ` +
+      `in without asking: ${n("edl")} cuts in the edit, ${n("det")} confident candidates, ${n("mute")} mutes (all in the Cuts tab, undo there)`;
+    $("#lsMap").innerHTML = S.map(x => `<i data-i="${D.items.indexOf(x)}" class="${this.covered(x) ? "cov" : "d-" + x.decision}${x === it ? " on" : ""}" style="left:${(100 * edges(x)[0] / end).toFixed(3)}%" title="${x.tl != null ? fmt(x.tl) : fmt(x.a)} ${esc(x.kind)}"></i>`).join("");
+    const box = $("#lsBox");
+    if (!it) { box.className = "lsbox"; box.innerHTML = `<div class="what">Nothing left to decide here.</div>`; this.draw(); return; }
+    const i = open.indexOf(it) + 1;
+    box.className = "lsbox d-" + it.decision;
+    box.innerHTML = `<div class="meta"><span class="t">${it.tl != null ? fmt(it.tl) : "–"}</span> on the timeline &nbsp;·&nbsp; stop ${i || "–"} of ${open.length} &nbsp;·&nbsp;
+        ${GROUP[it.group]}: ${esc(it.kind)} <span class="badge r-${it.risk}">${it.risk}</span> ${esc(it.spk)}
+        ${it.decision !== it.default ? `<span class="badge v-edited">changed</span>` : ""}${it.learned === "flip" ? ` <span class="badge" title="you reversed this kind almost every time in earlier episodes (tq/learn_review.py)">learned: default flipped</span>` : ""}</div>
+      <div class="lsdec">${it.decision === "keep" ? "KEEP" : it.decision.toUpperCase()}</div>
+      <div class="what">${whatOf(it)}</div><div class="ctx">${ctxOf([it])}</div>
+      ${it.note ? `<div class="note">${esc(it.note)}</div>` : ""}${failOf(it)}<div>${it.group === "edl" ? badgeOf(it) : ""}${renderOf(it)}</div>
+      <div class="lsbtns"><button class="btn" data-a="prev">← prev</button>
+        <button class="btn cut${isCut(it) || isMute(it) ? " on" : ""}" data-a="yes">Y ${options(it)[0]}</button>
+        <button class="btn keepb${it.decision === "keep" ? " on" : ""}" data-a="no">N keep</button>
+        <button class="btn" data-a="replay">R replay</button><button class="btn" data-a="orig">O without this cut</button>
+        <button class="btn" data-a="next">next →</button></div>`;
+    box.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ prev: () => this.go(-1), next: () => this.go(1), yes: () => this.decide("yes"), no: () => this.decide("no"), replay: () => this.play(), orig: () => this.play(true) })[b.dataset.a]());
+    this.draw();
+  },
+  setEdges(a, b) {   // moves the spot's edges (snapped to frames); back on the original edges = not edited
+    const it = this.cur; if (!it) return;
+    const [a0, b0] = edges(it);   // only the edge that moves snaps to a frame; the other one stays exactly where it was
+    if (Math.abs(a - a0) > 1e-6) a = snap(a); if (Math.abs(b - b0) > 1e-6) b = snap(b); if (b - a < 1 / FR - 1e-6) return;
+    if (Math.abs(a - it.a) < 0.5 / FR && Math.abs(b - it.b) < 0.5 / FR) { delete it.a2; delete it.b2; } else { it.a2 = a; it.b2 = b; }
+  },
+  nudge(which, dir) {   // which 0 = start, 1 = end; one frame
+    if (!this.cur) return; const [a, b] = edges(this.cur);
+    this.setEdges(a + (which ? 0 : dir / FR), b + (which ? dir / FR : 0)); setDirty(true); this.render(); this.play();
+  },
+  resetEdges() { const it = this.cur; if (!it || !isEdited(it)) return; delete it.a2; delete it.b2; setDirty(true); this.render(); this.play(); },
+  playFrom(t) {   // click on the waveform: play the edit from there to the end of the window
+    const P = this.program(this.orig ? [this.cur, "keep"] : null), [s, e] = this.win;
+    const pieces = IV.clip(P.prog, Math.max(s, t), e).map(([x, y], k) => [x, y, k ? P.fadeAt(x) : 0]);
+    if (!pieces.length) return; playPieces(this.W, pieces, P.mutes); PL.owner = "listen"; PL.loop = () => { PL.loop = null; PL.map = null; this.draw(); }; this.tick();
+  },
+  bindWave() {
+    const cv = $("#lsWave");
+    const T = ev => { const r = cv.getBoundingClientRect(), [s, e] = this.win; return s + (ev.clientX - r.left) / r.width * (e - s); };
+    const near = ev => {   // 0 = start edge, 1 = end edge, null = neither (within 8 px)
+      if (!this.win || !this.cur) return null;
+      const r = cv.getBoundingClientRect(), [s, e] = this.win, [a, b] = edges(this.cur);
+      const px = t => r.left + (t - s) / (e - s) * r.width, da = Math.abs(ev.clientX - px(a)), db = Math.abs(ev.clientX - px(b));
+      return Math.min(da, db) > 8 ? null : (da < db ? 0 : db < da ? 1 : (ev.clientX < px(a) ? 0 : 1));
+    };
+    cv.onmousemove = ev => { if (this.drag == null) cv.style.cursor = near(ev) != null ? "ew-resize" : "pointer"; };
+    cv.onmousedown = ev => {
+      if (!this.win || !this.cur || !this.W) return; ev.preventDefault();
+      const w = near(ev);
+      if (w == null) return this.playFrom(T(ev));
+      pauseAll(); this.drag = w;
+      const mv = e2 => {
+        const [a, b] = edges(this.cur), [s, e] = this.win, t = Math.min(e, Math.max(s, T(e2)));
+        if (this.drag === 0) this.setEdges(Math.min(t, b - 1 / FR), b); else this.setEdges(a, Math.max(t, a + 1 / FR));
+        this.draw();
+      };
+      const up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); this.drag = null; setDirty(true); this.render(); this.play(); };
+      window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+    };
+    new ResizeObserver(() => this.draw()).observe(cv);
+  },
+  draw() {   // the window: waveform per speaker, kept pieces (dark green), cut (red), the spot (outlined, edges draggable), the playhead
+    const cv = $("#lsWave"); if (!cv) return;
+    const dpr = window.devicePixelRatio || 1, w = cv.width = Math.round(cv.clientWidth * dpr), h = cv.height = Math.round(cv.clientHeight * dpr);
+    const g = cv.getContext("2d"); if (!this.win || !this.cur) return;
+    const [s, e, pieces] = this.win, X = t => (t - s) / (e - s) * w;
+    g.fillStyle = "rgba(229,72,77,.16)"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#1f2b26"; pieces.forEach(([a, b]) => g.fillRect(X(a), 0, X(b) - X(a), h));
+    const W = this.W;
+    if (W) {   // one lane per speaker, peak per pixel column
+      const ids = SPK(), lane = h / ids.length;
+      ids.forEach((spk, k) => {
+        const buf = W.buf[spk]; if (!buf) return;
+        const d = buf.getChannelData(0), sr = buf.sampleRate, mid = lane * k + lane / 2;
+        g.fillStyle = `rgba(${RGB(COL(spk))},.85)`;
+        for (let x = 0; x < w; x++) {
+          const i0 = Math.max(0, Math.floor((s + (e - s) * x / w - W.a) * sr)), i1 = Math.min(d.length, Math.floor((s + (e - s) * (x + 1) / w - W.a) * sr));
+          let m = 0; for (let i = i0; i < i1; i += 2) { const v = Math.abs(d[i]); if (v > m) m = v; }
+          const y = Math.min(1, Math.sqrt(m) * 1.1) * (lane / 2 - 3 * dpr); if (y > 0.5) g.fillRect(x, mid - y, 1, 2 * y);
+        }
+      });
+      g.fillStyle = "#8b9099"; g.font = `${11 * dpr}px system-ui`;
+      ids.forEach((spk, k) => g.fillText((D.speakers.find(x => x.id === spk) || {}).name || spk, w - 70 * dpr, lane * k + 16 * dpr));
+    }
+    const it = this.cur, [a, b] = edges(it), col = isCut(it) ? "#e5484d" : isMute(it) ? "#f5a524" : "#30a46c";
+    g.fillStyle = isCut(it) ? "rgba(229,72,77,.22)" : isMute(it) ? "rgba(245,165,36,.18)" : "rgba(48,164,108,.12)"; g.fillRect(X(a), 0, X(b) - X(a), h);
+    g.strokeStyle = col; g.lineWidth = 2 * dpr; g.strokeRect(X(a), dpr, Math.max(2, X(b) - X(a)), h - 2 * dpr);
+    g.fillStyle = col; [a, b].forEach(t => g.fillRect(X(t) - 3 * dpr, h / 2 - 16 * dpr, 6 * dpr, 32 * dpr));   // drag handles
+    if (isEdited(it)) {   // the original edges, dashed
+      g.strokeStyle = "rgba(255,255,255,.4)"; g.setLineDash([4 * dpr, 4 * dpr]); g.lineWidth = dpr;
+      [it.a, it.b].forEach(t => { g.beginPath(); g.moveTo(X(t), 0); g.lineTo(X(t), h); g.stroke(); }); g.setLineDash([]);
+    }
+    g.fillStyle = "#c9ccd3"; g.font = `${12 * dpr}px system-ui`;
+    g.fillText((this.orig ? "playing WITHOUT this cut" : "playing the edit") + `   ·   spot ${Math.round((b - a) * FR)} frames` +
+      (isEdited(it) ? "   ·   edges moved (dashed = where they were; Backspace puts them back)" : "   ·   drag its edges to move them"), 8 * dpr, 16 * dpr);
+    const ph = PL.owner === "listen" ? PL.head() : null;
+    if (ph != null) { g.fillStyle = "#fff"; g.fillRect(X(ph), 0, 2 * dpr, h); }
+  },
+};
+
 // ---------------------------------------------------------------- Settings tab
 let ST = null, ST0 = null, jobTimer = null;
 function settingsValues() { const v = {}; ST.groups.forEach(g => g.items.forEach(i => v[i.id] = i.value)); return v; }
@@ -778,6 +1158,55 @@ function addActs(card, list) {
   const w = list.map(x => x[2]).filter(Boolean); if (w.length) { const s = document.createElement("span"); s.className = "warn"; s.textContent = w.join(" "); d.appendChild(s); }
   card.appendChild(d);
 }
+// Picture of one dialogue crossfade with the card's length and curve, redrawn as the sliders move.
+// Curve model (an approximation of Premiere's Custom Fade slider, not read from Premiere): gain = u^p, p = 2^(shape/50);
+// 0 = straight, below 0 the curve bows up (each voice stays loud longer), above 0 it bows down.
+function fadePreview(card, items) {
+  const val = k => (items.find(i => i.id.endsWith("." + k)) || {}).value;
+  const wrap = document.createElement("div"); wrap.style.margin = "8px 0 2px";
+  wrap.innerHTML = `<canvas style="width:100%;height:170px;display:block;background:#111316;border:1px solid var(--line);border-radius:6px"></canvas>
+    <div class="help" data-fp></div>`;
+  card.appendChild(wrap);
+  const cv = wrap.querySelector("canvas"), info = wrap.querySelector("[data-fp]");
+  const draw = () => {
+    const N = Math.max(1, +val("frames") || 2), shape = +val("shape") || 0, p = Math.pow(2, shape / 50);
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth * dpr, h = cv.clientHeight * dpr; if (!w) return;
+    cv.width = w; cv.height = h; const g = cv.getContext("2d");
+    const pad = 3, F0 = -N / 2 - pad, F1 = N / 2 + pad;   // frames shown, cut at 0
+    const L = 34 * dpr, R = 10 * dpr, T = 22 * dpr, B = 30 * dpr;
+    const X = f => L + (f - F0) / (F1 - F0) * (w - L - R), Y = v => T + (1 - v) * (h - T - B);
+    const curve = u => Math.pow(Math.min(1, Math.max(0, u)), p), cp = u => Math.sin(Math.min(1, Math.max(0, u)) * Math.PI / 2);
+    const u = f => (f + N / 2) / N;
+    g.fillStyle = "rgba(255,255,255,.05)"; g.fillRect(X(-N / 2), T, X(N / 2) - X(-N / 2), h - T - B);   // the transition
+    g.font = `${11 * dpr}px system-ui`; g.textAlign = "center";
+    for (let f = Math.ceil(F0); f <= F1; f++) {   // frame grid
+      g.strokeStyle = f === 0 ? "rgba(255,255,255,.55)" : "rgba(255,255,255,.09)"; g.lineWidth = dpr;
+      g.beginPath(); g.moveTo(X(f), T); g.lineTo(X(f), h - B); g.stroke();
+      if (f === 0 || f === Math.round(-N / 2) || f === Math.round(N / 2) || (F1 - F0 <= 16)) {
+        g.fillStyle = "#8b9099"; g.fillText(f === 0 ? "cut" : `${f > 0 ? "+" : ""}${f}f`, X(f), h - B + 14 * dpr);
+      }
+    }
+    g.textAlign = "right"; g.fillStyle = "#8b9099"; [[1, "100%"], [.5, "50%"], [0, "0"]].forEach(([v, s]) => g.fillText(s, L - 5 * dpr, Y(v) + 4 * dpr));
+    const line = (fn, col, dash, wd) => {
+      g.strokeStyle = col; g.lineWidth = wd * dpr; g.setLineDash(dash.map(d => d * dpr)); g.beginPath();
+      for (let i = 0; i <= 200; i++) { const f = F0 + (F1 - F0) * i / 200, v = fn(f); i ? g.lineTo(X(f), Y(v)) : g.moveTo(X(f), Y(v)); }
+      g.stroke(); g.setLineDash([]);
+    };
+    line(f => cp(1 - u(f)), "rgba(255,255,255,.28)", [4, 4], 1.2); line(f => cp(u(f)), "rgba(255,255,255,.28)", [4, 4], 1.2);   // Constant Power, for reference
+    line(f => curve(1 - u(f)), "#e5484d", [], 2.5);   // outgoing clip
+    line(f => curve(u(f)), "#3e9cf0", [], 2.5);       // incoming clip
+    g.textAlign = "left"; g.font = `${12 * dpr}px system-ui`;
+    g.fillStyle = "#e5484d"; g.fillText("outgoing clip", L + 4 * dpr, 15 * dpr);
+    g.fillStyle = "#3e9cf0"; g.fillText("incoming clip", L + 104 * dpr, 15 * dpr);
+    g.fillStyle = "rgba(255,255,255,.45)"; g.fillText("- - Constant Power (what placing puts down)", L + 204 * dpr, 15 * dpr);
+    const m = curve(.5), db = 10 * Math.log10(2 * m * m);
+    info.textContent = `${N} frames = ${Math.round(N / FR * 1000)} ms, ${N / 2} each side of the cut. At the cut each voice is at ${Math.round(m * 100)}%; ` +
+      `two different sounds together come out ${db >= 0 ? "+" : ""}${db.toFixed(1)} dB against the level either side (0 dB = no dip or bump). ` +
+      `The curve is an approximation of Premiere's Custom Fade slider, drawn to compare settings, not read from Premiere.`;
+  };
+  card.addEventListener("input", draw); card.addEventListener("click", e => { if (e.target.classList.contains("rst")) draw(); });
+  new ResizeObserver(draw).observe(cv);   // also draws when the tab is first shown
+}
 function renderSettings() {
   const el = $("#settings"); el.innerHTML = ""; const saved = JSON.parse(ST0);
   const top = document.createElement("div"); top.className = "card"; top.style.marginBottom = "12px";
@@ -795,6 +1224,7 @@ function renderSettings() {
   ST.groups.forEach(g => {
     const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<h3>${esc(g.title)}<small>show-wide</small></h3>`;
     g.items.forEach(it => c.appendChild(sliderRow(it, () => it.value, v => it.value = v, () => saved[0][it.id])));
+    if (g.title === "Dialogue fades") fadePreview(c, g.items);
     addActs(c, actions[g.title] || []); grid.appendChild(c);
   });
   ST.speakers.forEach(sp => {
@@ -847,7 +1277,7 @@ function pollJob() {
   }, 700);
 }
 window.addEventListener("beforeunload", e => { if (dirty || settingsDirty()) { e.preventDefault(); e.returnValue = ""; } });
-fetch("/data").then(r => r.json()).then(d => { D = d; D0 = JSON.parse(JSON.stringify({ chapters: d.chapters, shorts: d.shorts, cold_open: d.cold_open })); $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); });
+fetch("/data").then(r => r.json()).then(d => { D = d; D0 = JSON.parse(JSON.stringify({ chapters: d.chapters, shorts: d.shorts, cold_open: d.cold_open })); $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); openHash(); });
 </script>
 </body>
 </html>

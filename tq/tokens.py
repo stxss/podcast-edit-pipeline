@@ -31,7 +31,8 @@ def build(cfg):
     lv = {s: onref(s) for s in S}
     n = min(len(v) for v in lv.values()); loud = np.max([lv[s][:n] - thr[s] for s in S], axis=0)   # > 0: a mic hears something
     ws = sorted(sum((VB.load(cfg, s) for s in S), []), key=lambda w: w["s"])
-    s0, s1 = cfg["show"]["start"], cfg["show"]["end"]
+    s0, s1 = cfg["show"]["start"], cfg["show"]["end"]   # before the editorial pass they are unset: the whole recording
+    s0 = 0.0 if s0 is None else s0; s1 = n / 100 if s1 is None else s1
     ws = [w for w in ws if w["e"] > s0 and w["s"] < s1]
     toks = []
     def gap(a, b):

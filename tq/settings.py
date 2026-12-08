@@ -63,7 +63,7 @@ def read(cfg):
                  "values": look.get(s, {})} for s in tqconfig.speakers(cfg)]
     seq = (cfg.get("premiere") or {}).get("sequence", cfg["episode"])
     return {"groups": groups, "look_fields": [{"id": i, "label": lab, "min": lo, "max": hi, "step": st, "unit": u, "help": h} for i, lab, lo, hi, st, u, h in LOOK],
-            "speakers": speakers, "sequence": seq, "target": cfg.get("review_sequence") or seq + " auto (review)", "job": JOB.state()}
+            "speakers": speakers, "sequence": seq, "target": final_sequence(cfg), "job": JOB.state()}
 
 
 def write(cfg, body):
@@ -260,39 +260,93 @@ def job_levels(cfg, target):
     _closed_patch("clip gain " + ", ".join(f"{t} {20 * math.log10(g):+.2f} dB" for t, g in gains.items()), target, make)
 
 
-def youtube(cfg, target=None):
-    """YouTube chapter lines from the chapter markers (plain markers without a length) of the target sequence in
-    Premiere, so they follow every revision of the timeline. Premiere not reachable -> from the cut list (plan.json).
-    Also written to <work>/youtube_chapters.txt."""
+def final_sequence(cfg):
+    """The episode's own final sequence: the one the Settings tab targets (episode config "review_sequence"), else
+    "<sequence> auto (review)". Never whatever sequence happens to be open in Premiere."""
+    seq = (cfg.get("premiere") or {}).get("sequence", cfg["episode"])
+    return cfg.get("review_sequence") or seq + " auto (review)"
+
+
+def youtube(cfg, target=None, read=True):
+    """YouTube / Spotify chapter list from the chapter markers (plain markers without a length; not SHORT / COLD OPEN)
+    of the EPISODE's own final sequence (final_sequence), read from Premiere by its name, never whichever sequence is
+    open. The last good read is kept in <work>/timeline_final.json and used while Premiere can't be read; with neither,
+    the markers make_plan placed (plan.json, without the editor's own changes). Returns the text (one line per
+    chapter, for YouTube) and the same as HTML paragraphs (for Spotify's editor, which drops single line breaks and
+    doubles blank lines). Also written to <work>/youtube_chapters.txt."""
     import time
-    target = target or cfg.get("review_sequence"); src = "premiere"; err = None; ms = []
+    target = target or final_sequence(cfg); err = None; tl = None
+    cache = os.path.join(cfg["work"], "timeline_final.json"); src = "premiere"
     skip = lambda n: n.upper().startswith(("SHORT", "COLD OPEN"))
     try:
+        if not read and os.path.exists(cache): raise RuntimeError("")
         if JOB.state().get("running"): raise RuntimeError("a job is running")
-        r = node("tool", "ppro_list_markers", {"sequence": target})
-        r = r.get("markers", r) if isinstance(r, dict) else r
-        ms = [(float(m["start"]), m["name"]) for m in r if not float(m.get("duration") or 0) and not skip(m["name"])]
+        tl = node("tool", "ppro_read_timeline", {"sequence": target, "video_tracks": [1], "audio_tracks": [1], "markers": True})
+        if not isinstance(tl, dict) or "markers" not in tl: raise RuntimeError("unexpected answer from Premiere")
+        if tl.get("sequence") and tl["sequence"] != target: raise RuntimeError(f'Premiere answered for "{tl["sequence"]}", not "{target}"')
+        tl["_read_at"] = time.strftime("%Y-%m-%d %H:%M")
+        tmp = cache + ".tmp"; json.dump(tl, open(tmp, "w", encoding="utf-8")); os.replace(tmp, cache)
     except Exception as e:
-        src = "cutlist"; err = "Premiere panel not connected" if "not connected" in str(e) else str(e)[:300]
-        saved = os.path.join(cfg["work"], "youtube_chapters.txt")
-        if os.path.exists(saved):      # the last list read from Premiere beats the cut list (it has the editor's own cuts)
-            text = open(saved, encoding="utf-8").read().strip()
-            return {"text": text, "count": len(text.splitlines()), "source": "saved", "sequence": target, "error": err,
-                    "at": time.strftime("%H:%M:%S"), "saved_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(saved)))}
+        err = (None if not str(e) else "Premiere panel not connected" if "not connected" in str(e)
+               else f'"{target}" is not in the project open in Premiere' if "Sequence not found" in str(e) else str(e)[:300]); tl = None
+        if os.path.exists(cache):
+            try:
+                c = json.load(open(cache, encoding="utf-8"))
+                if c.get("sequence") in (None, target) and "markers" in c: tl, src = c, "saved"
+            except Exception: pass
+    if tl is not None:
+        fps = tl.get("fps") or 30
+        ms = [(m["s"] / fps, m["name"]) for m in tl["markers"] if not m.get("dur") and not skip(m["name"])]
+    else:
+        src = "plan"
         try:
             plan = json.load(open(os.path.join(cfg["work"], "plan.json"), encoding="utf-8"))
             ms = [(float(m["start"]), m["name"]) for m in plan["markers"] if not m.get("dur") and not skip(m["name"])]
         except Exception: ms = []
     ms.sort(); long = bool(ms) and ms[-1][0] >= 3600
-    def tc(t):
-        t = int(t); return "%d:%02d:%02d" % (t // 3600, t % 3600 // 60, t % 60) if long else "%02d:%02d" % (t // 60, t % 60)
+    def tc(x):
+        x = int(x); return "%d:%02d:%02d" % (x // 3600, x % 3600 // 60, x % 60) if long else "%02d:%02d" % (x // 60, x % 60)
     intro = (tqconfig.setting(cfg, "premiere", "youtube_intro", None) or "Intro")
-    lines = ([] if ms and int(ms[0][0]) == 0 else [tc(0) + " " + intro]) + [tc(t) + " " + n for t, n in ms]
-    text = "\n".join(lines)
-    if ms and src == "premiere":
+    lines = ([] if ms and int(ms[0][0]) == 0 else [(0, intro)]) + ms
+    # YouTube's own rules for chapters in a description: first at 00:00, at least 3, each at least 10 s long
+    warn = [] if len(lines) >= 3 else ["YouTube needs at least 3 chapters"]
+    for (a, x), (b, y) in zip(lines, lines[1:]):
+        if b - a < 10: warn.append(f'"{x}" is only {b - a:.0f} s long (YouTube needs 10 s)')
+    text = "\n".join(tc(t) + " " + n for t, n in lines)
+    esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    html = "".join("<p>" + esc(tc(t) + " " + n) + "</p>" for t, n in lines)
+    if src != "plan" or not os.path.exists(os.path.join(cfg["work"], "youtube_chapters.txt")):
         try: open(os.path.join(cfg["work"], "youtube_chapters.txt"), "w", encoding="utf-8").write(text + "\n")
         except Exception: pass
-    return {"text": text, "count": len(ms), "source": src, "sequence": target, "error": err, "at": time.strftime("%H:%M:%S")}
+    return {"text": text, "html": html, "count": len(lines), "warnings": warn, "source": src, "sequence": target,
+            "read_at": (tl or {}).get("_read_at"), "error": err, "at": time.strftime("%H:%M:%S")}
+
+
+def yt_parts(cfg):
+    """The text parts of the YouTube / Spotify description around the chapters. Show-wide parts (every episode) live in
+    show.json "youtube": about (the show paragraph), links, heading (the line over the chapters). Per episode, in the
+    episode config "youtube": description, links (extra links for this episode, e.g. an article referenced).
+    Tags (YouTube's tag field, comma-separated, not part of the description): show-wide in show.json "youtube" tags,
+    this episode's in the episode config "youtube" tags."""
+    show = (cfg.get("_show") or {}).get("youtube") or {}; ep = cfg.get("youtube") or {}
+    return {"description": ep.get("description", ""), "ep_links": ep.get("links", ""), "ep_tags": ep.get("tags", ""),
+            "about": show.get("about", ""), "show_links": show.get("links", ""), "heading": show.get("heading", "Timestamps:"),
+            "show_tags": show.get("tags", "")}
+
+
+def yt_parts_write(cfg, body):
+    changed = []; cur = yt_parts(cfg)
+    ep = dict(cfg.get("youtube") or {})
+    for k, key in (("description", "description"), ("ep_links", "links"), ("ep_tags", "tags")):
+        if k in body and body[k] != cur[k]: ep[key] = body[k]; changed.append(k)
+    if changed: cfg["youtube"] = ep; tqconfig.save(cfg)
+    sh = {k: body[k] for k in ("about", "show_links", "heading", "show_tags") if k in body and body[k] != cur[k]}
+    if sh:
+        sp = show_path(cfg); show = json.load(open(sp, encoding="utf-8")); y = show.setdefault("youtube", {})
+        for k, v in sh.items(): y[{"show_links": "links", "show_tags": "tags"}.get(k, k)] = v
+        json.dump(show, open(sp, "w", encoding="utf-8"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8").write("\n")
+        cfg["_show"] = show; changed += list(sh)
+    return {"ok": True, "changed": changed, **yt_parts(cfg)}
 
 
 def run(cfg, body, after_rebuild=None):

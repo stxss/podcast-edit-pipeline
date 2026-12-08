@@ -184,7 +184,11 @@ def check(work, cfg, show, words=None):
         for c in D["cuts"]:
             fa, fb = int(round(c[0] * FPS)), int(round(c[1] * FPS))
             out = sum(1 for x in range(fa, fb) if x >= len(kept) or not kept[x])
-            if out > 2: v("I19", f"candidate {c[3]} {c[0]:.2f}-{c[1]:.2f}: {out} of {fb - fa} frames are outside the kept picture")
+            if c[3] == "leftover":   # spans ONE removed join by design: both edges in kept picture, one hole between
+                ins = [x < len(kept) and kept[x] for x in range(fa, fb)]
+                holes = sum(1 for k in range(1, len(ins)) if ins[k - 1] and not ins[k])
+                if not ins or not ins[0] or not ins[-1] or holes > 1: v("I19", f"candidate leftover {c[0]:.2f}-{c[1]:.2f} spans more than one join or ends outside the kept picture")
+            elif out > 2: v("I19", f"candidate {c[3]} {c[0]:.2f}-{c[1]:.2f}: {out} of {fb - fa} frames are outside the kept picture")
             if c[3] == "nonspeech" and words:
                 for s in S:
                     for w in words[s]:
