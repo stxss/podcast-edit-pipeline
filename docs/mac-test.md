@@ -19,7 +19,7 @@ https://github.com/stxss/podcast-edit-pipeline/blob/main/docs/mac-test.md".
    cp local.example.json local.json
    ```
    Edit `local.json`: `show_dir` (the show profile folder), `media_root` (where the episode folders go),
-   `premiere_mcp` (the premiere-mcp clone). Leave `gpu_python` and `whisper_python` empty (one Python does everything).
+   `premiere_mcp` (the premiere-mcp clone). Leave `gpu_python` empty (one Python does everything).
    Optional: a `CLAUDE.local.md` in this folder with the line `@../<your-show-profile>/SHOW.md` so Claude loads the
    show's rules (the path is relative to this folder).
 3. Run the checker and the tests, fix what they say:
@@ -35,7 +35,7 @@ https://github.com/stxss/podcast-edit-pipeline/blob/main/docs/mac-test.md".
    ```
    Write down the time per file. Then `python3 tq/run_post.py EP01 --no-render-check` (alignment + cut list on CPU;
    write down that time too), and `python3 tq/run_post.py EP01` once with the render check.
-6. Review panel: `python3 tq/review.py EP01`, open http://127.0.0.1:8790, play a few joins.
+6. Review panel: `python3 tq/review.py EP01`, open http://127.0.0.1:8801, play a few joins.
 7. Premiere: premiere-mcp README (UXP plugin, CEP helper with the macOS commands), `cd ../premiere-mcp/server && npm
    install`, `export PREMIERE_MCP_DIR=...` in `~/.zshrc`, start `claude` in this folder, `/mcp` should show
    premiere-pro connected.

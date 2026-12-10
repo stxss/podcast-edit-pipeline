@@ -95,7 +95,7 @@ def main():
     nem = L.get("nemo_speech") or any(os.path.isdir(os.path.join(REPO, "tools", "nemo-speech", d)) for d in (os.listdir(os.path.join(REPO, "tools", "nemo-speech")) if os.path.isdir(os.path.join(REPO, "tools", "nemo-speech")) else []))
     asr = []
     if nem: asr.append("nemotron (tq/asr_nemotron.py)")
-    wp = tqconfig.whisper_python(); m = py_has(wp, ["faster_whisper"])
+    wp = sys.executable; m = py_has(wp, ["faster_whisper"])
     if m == []: asr.append("faster-whisper (tq/asr_whisper.py)")
     if MAC:
         m2 = py_has(wp, ["mlx_whisper"])

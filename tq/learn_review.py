@@ -20,7 +20,7 @@
 # Without it nothing is written. tq/review.py reads show.json "review" when it builds the panel.
 import json, os, sys, glob, argparse, datetime, statistics as st
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tqconfig
+import tqconfig, learn
 
 QUIET_MAX = 0.05      # at most this share of a bucket reversed by the editor, in training AND in the held-out episode
 FLIP_MIN = 0.80       # at least this share reversed, in training AND in the held-out episode
@@ -33,8 +33,9 @@ def episodes(show_dir):
     for p in sorted(glob.glob(os.path.join(show_dir, "episodes", "*.json"))):
         try: cfg = tqconfig.load(p)
         except SystemExit: continue
-        rp = os.path.join(cfg.get("work") or "", "review.json")
-        if not os.path.exists(rp): continue
+        d = learn.episode_data(show_dir, os.path.splitext(os.path.basename(p))[0], cfg)   # shared copy in the show profile
+        rp = os.path.join(d or "", "review.json")
+        if not d or not os.path.exists(rp): continue
         R = json.load(open(rp, encoding="utf-8"))
         seen = set(R.get("seen") or [])
         rows = []
@@ -119,7 +120,7 @@ def main():
     sp = os.path.join(sd, "show.json"); S = json.load(open(sp, encoding="utf-8"))
     S["review"] = {"quiet": quiet, "flip": flip, "learned_at": today, "episodes": [e["ep"] for e in eps],
                    "_note": "written by tq/learn_review.py: quiet = the Listen tab does not stop there (default unchanged); flip = the panel's default is the other choice"}
-    json.dump(S, open(sp, "w", encoding="utf-8"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8").write("\n")
+    json.dump(S, open(sp, "w", encoding="utf-8", newline="\n"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8", newline="\n").write("\n")
     # SHOW.md: one section, replaced on every run
     md = os.path.join(sd, "SHOW.md"); txt = open(md, encoding="utf-8").read() if os.path.exists(md) else ""
     head = "## Learned from review decisions"
@@ -138,12 +139,12 @@ def main():
     if head in txt:
         i = txt.index(head); j = txt.find("\n## ", i + len(head)); txt = txt[:i] + sec + (txt[j + 1:] if j >= 0 else "")
     else: txt = txt.rstrip("\n") + "\n\n" + sec
-    open(md, "w", encoding="utf-8").write(txt)
+    open(md, "w", encoding="utf-8", newline="\n").write(txt)
     lp = os.path.join(sd, "learnings.md")
     lt = open(lp, encoding="utf-8").read() if os.path.exists(lp) else ""
     h = f"\n### Review decisions learned ({today}, tq/learn_review.py)\n"
     if h in lt: lt = lt[:lt.index(h)]   # rerun on the same day: replace that day's table (always the last section written)
-    open(lp, "w", encoding="utf-8").write(lt + f"{h}\n{rep}\n")
+    open(lp, "w", encoding="utf-8", newline="\n").write(lt + f"{h}\n{rep}\n")
     print(f"wrote {sp} (review), {md}, {lp}")
 
 

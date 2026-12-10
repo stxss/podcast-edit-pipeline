@@ -44,6 +44,14 @@ if tpl:
     elif os.path.exists(prj): print(f"project exists, left alone: {prj}")
     else:
         shutil.copy2(src,prj); c["premiere"]["project"]=rel(prj)
+        # every copy of the template shares the template's MZ.Project.GUID; with two episode projects open UXP then
+        # cannot tell them apart (Project.open fails, tools hit whichever is active). Give the copy its own guid.
+        import gzip,re,uuid
+        raw=open(prj,"rb").read(); gz=raw[:2]==b"\x1f\x8b"
+        xml=(gzip.decompress(raw) if gz else raw).decode("utf-8")
+        new,n=re.subn(r"(<MZ\.Project\.GUID>)[0-9a-fA-F-]{36}(</MZ\.Project\.GUID>)",lambda m:m.group(1)+str(uuid.uuid4())+m.group(2),xml,count=1)
+        if n: open(prj,"wb").write(gzip.compress(new.encode("utf-8")) if gz else new.encode("utf-8")); print("project guid renewed")
+        else: print("WARNING no MZ.Project.GUID in the template copy: two open episode projects may collide in UXP")
         print(f"project: {prj}  (open it in Premiere, rename the sequences EPxx -> {ep} and EPxx Shorts -> {ep} Shorts, bins EPxx raw / EPxx images likewise)")
 json.dump(c,open(dst,"w",encoding="utf-8"),indent=1); print("wrote",dst)
 # variable frame rate (phone / screen recordings) drifts against the audio once it is cut: say so before any work starts

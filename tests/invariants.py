@@ -124,6 +124,8 @@ def check(work, cfg, show, words=None):
             for d in R.get("decisions", {}).values():
                 if d.get("a2") is not None: pinned |= {round(d["a2"] * FPS), round(d["b2"] * FPS)}
             for u in R.get("user_cuts", []): pinned |= {round(u["a"] * FPS), round(u["b"] * FPS)}
+        sh = cfg.get("show") or {}             # the editor's show start / end are hand edges too, kept exactly
+        pinned |= {round(sh[k] * FPS) for k in ("start", "end") if sh.get(k) is not None}
         n15 = 0
         for s in S:
             edges_s = sorted({x for a, b in E["audio"][s] for x in (a, b)})
@@ -132,7 +134,7 @@ def check(work, cfg, show, words=None):
                 a, b = w["s"] * FPS, w["e"] * FPS
                 if b - a < 2.0: continue                      # a word shorter than 2 frames has no "inside"
                 if w["fillers"] and not w["w"]: continue           # a filler is cut on purpose
-                if w["n"] in FILLERS: continue
+                if w["n"] in FILLERS or not w["n"]: continue      # no letters ("-": the transcript's cut-off mark)
                 k = bisect.bisect_right(edges_s, a + 1.0)     # an edge more than 1 frame inside the word on both sides
                 if k < len(edges_s) and edges_s[k] < b - 1.0 and not any(abs(edges_s[k] - p) <= 1 for p in pinned):
                     n15 += 1

@@ -19,7 +19,7 @@
 #               filler / nonspeech candidates inside it.
 #   backchannel (mute) a speaker's isolated "yeah/right/hmm" or wordless mic noise while the other holds the floor.
 #   noise       (mute) a cough/breath/noise on the mic of a speaker who isn't talking; short+loud = pre-ticked.
-import json, os, sys, argparse
+import json, os, sys, argparse, bisect, itertools
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import verbatim as VB
@@ -67,7 +67,7 @@ def idx(t): return int(round(t / HOP))
 
 class Ctx:
     def __init__(self, cfg, edl_file="edl.json"):
-        self.cfg = cfg; W = cfg["work"]
+        self.cfg = cfg; W = cfg["work"]; self._ix = {}
         self.E = json.load(open(os.path.join(W, edl_file)))
         self.kept = TR.union([[a / FPS, b / FPS] for a, b in self.E["segments"]])
         import tqconfig
@@ -144,7 +144,8 @@ class Ctx:
                     if best is None or abs(m - t) < abs(best[0] - t): best = (m, r[1] - r[0])
             if best is not None: return best
         # no silent gap: accept a clear valley (>= valley_db below the sound on both sides) -> tight edge
-        lvl = np.max([self.db[s][:self.N] - self.thr[s] for s in self.S], axis=0)
+        if not hasattr(self, "lvl"): self.lvl = np.max([self.db[s][:self.N] - self.thr[s] for s in self.S], axis=0)
+        lvl = self.lvl
         i0, i1 = idx(t - 0.06), idx(t + 0.06)
         if i0 < 15 or i1 > self.N - 15: return None, 0.0
         m = i0 + int(np.argmin(lvl[i0:i1]))
@@ -163,10 +164,21 @@ class Ctx:
         return lo * HOP, hi * HOP
 
     def other(self, s): return [x for x in self.S if x != s]
+    # "does any of these words overlap (a, b)?" by bisection: starts sorted + running max of the ends (built on first use,
+    # after __init__ has settled the word lists)
+    def _spans(self, key, ws):   # ws: a function giving the words
+        if key not in self._ix:
+            ws = sorted((w["s"], w["e"]) for w in ws()); self._ix[key] = ([x for x, _ in ws], list(itertools.accumulate((y for _, y in ws), max)))
+        return self._ix[key]
+    def _overlap(self, key, ws, a, b):   # some word with start < b and end > a
+        st, mx = self._spans(key, ws); k = bisect.bisect_left(st, b); return k > 0 and mx[k - 1] > a
+    def isolated_bc(self, w):   # "yeah" with none of that speaker's real words within 1 s
+        s = w["spk"]
+        return w["n"] in BACKCH and not self._overlap(("real", s), lambda: [x for x in self.raw[s] if x["n"] and x["n"] not in BACKCH], w["s"] - 1.0, w["e"] + 1.0)
     def in_kept(self, a, b, iv=None): return TR.overlap(a, b, iv or self.kept) >= 0.5 * (b - a)
     def talking(self, s, a, b, pad=0.0):
         if isinstance(s, list): return any(self.talking(x, a, b, pad) for x in s)
-        return any(w["s"] < b + pad and w["e"] > a - pad and (w["w"] or w["fillers"]) for w in self.words[s])
+        return self._overlap(("talk", s), lambda: [w for w in self.words[s] if w["w"] or w["fillers"]], a - pad, b + pad)
     def peak(self, s, a, b):
         i, j = idx(a), max(idx(b), idx(a) + 1)
         return float(self.db[s][i:j].max()) - self.thr[s]
@@ -260,8 +272,7 @@ def det_leftover(c):
     """A pause that survives next to an existing EDL cut: from the last real word before the join to the first real word
     after it (fillers, isolated backchannels, breaths and noise don't count as words) adds up to >= lo_min s of kept time.
     An editor's second pass took these out. One candidate across the join, leaving the usual pacing."""
-    def isolated_bc(w):
-        return w["n"] in BACKCH and not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[w["spk"]])
+    isolated_bc = c.isolated_bc
     # any spoken word counts (numbers have an empty norm; raw, not bleed-filtered: a quiet stutter is
     # still speech) - only fillers and isolated backchannels don't
     real = sorted([w for s_ in c.S for w in c.raw[s_] if (w["n"] or w["w"].strip(",.;:!?-")) and not isolated_bc(w)], key=lambda w: w["s"])
@@ -326,7 +337,7 @@ def det_nonspeech(c):
         for w in c.raw[s]:
             # an ISOLATED backchannel counts as noise here; a "yeah / right / okay" inside the speaker's own sentence
             # ("yeah, so ...") is speech (muting it chopped the start of turns)
-            if w["n"] in BACKCH and not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[s]): continue
+            if c.isolated_bc(w): continue
             own[max(0, idx(w["s"] - P["ns_word_pad"])):idx(w["e"] + P["ns_word_pad"])] = True
         loud = close((c.db[s][:c.N] > c.thr[s] + P["ns_margin_db"]) & ~own, 15)
         for a, b in runs(loud):
@@ -354,9 +365,7 @@ def det_backchannel(c, s):
 
 def det_pause(c):
     """The pause between two real words when it holds a filler, an isolated backchannel or a noise."""
-    def isolated_bc(w):   # "yeah" with none of that speaker's real words within 1 s
-        if w["n"] not in BACKCH: return False
-        return not any(x["n"] and x["n"] not in BACKCH and x["s"] < w["e"] + 1.0 and x["e"] > w["s"] - 1.0 for x in c.raw[w["spk"]])
+    isolated_bc = c.isolated_bc
     junk = []; real = []
     for s in c.S:
         seen = {(w["s"], w["e"]) for w in c.words[s]}
@@ -437,7 +446,47 @@ def run(cfg, edl_file="edl.json"):
     mutes = [[round(m[0], 3), round(m[1], 3)] + m[2:] for m in merged]
     cuts = [x + [confidence(x)] for x in cuts]
     mutes = [m + [confidence(m)] for m in mutes]
+    sounds(c, cuts, mutes)
     return c, cuts, mutes
+
+# What the sound is (tq/sound_events.py: AST AudioSet classes + click/clipping scans, when <work>/sound_events.npz exists).
+# Measured on the editor's own decisions (tq/sound_eval.py): the old loud+short "cough/noise" pre-tick hit 50% on his
+# timelines; on EP08 he reversed 17 pre-ticked noise mutes and AST hears speech in all 17 (words the transcript missed).
+# So: a laugh, or speech the transcript has no words for, is never a mute or a cut by default and is not asked about
+# ("[sounds: laugh ...]" / "[sounds: speech ...]" at the start of the note, confidence low; review.py reads it).
+# A sound that is clearly noise (cough, throat, sniff, gasp/sigh, mouth, click) is named in the note.
+def sounds(c, cuts, mutes):
+    try:
+        import sound_events as SE
+    except Exception:
+        return
+    W = c.cfg["work"]
+    if SE.label(W, c.S[0], 0, 1) is None: return
+    # each candidate is judged on its exact span (AST hears nothing around it): mutes on their own mic, cuts on every mic
+    spans = [(m[2], m[0], m[1]) for m in mutes if m[2] in c.S] + [(s, x[0], x[1]) for x in cuts for s in c.S]
+    try: SE.classify_spans(c.cfg, spans)
+    except Exception as e: print("sound_events: exact spans failed (%s); using the 1 s timeline" % e)
+    def tag(x, g, v, s): x[4] = f"[sounds: {g} {v:.2f} {s}] " + x[4]; x[5] = "low"
+    for m in mutes:
+        if m[2] not in c.S: continue
+        sc = SE.label(W, m[2], m[0], m[1]); k = SE.kind_of(sc)
+        if sc["laugh"] >= 0.15: tag(m, "laugh", sc["laugh"], m[2]); continue
+        # untranscribed speech: only for a sound with no words (a "yeah"/"right" backchannel IS speech and still goes)
+        if m[3] == "noise" and sc["speech"] >= 0.5: tag(m, "speech", sc["speech"], m[2]); continue
+        m[4] = (m[4] + f" ({k}: {sc['top']})").strip()
+        # a gasp / sigh: the editor kept 4 of 5 on his timelines (sound_eval.py) -> asked, not pre-ticked
+        if k == "gasp" and m[5] == "high": m[5] = "medium"
+        # pre-ticked only when the model positively hears noise (cough / throat / sneeze / sniff / mouth / click >= 0.2):
+        # a sound it can't name, the editor removed half the time (sound_eval.py) -> asked (EP11 38:52: a muted reaction)
+        if m[3] == "noise" and m[5] == "high" and max(sc[g] for g in ("cough", "sniff", "mouth", "click")) < 0.2: m[5] = "medium"
+    for x in cuts:
+        best = None
+        for s in c.S:
+            sc = SE.label(W, s, x[0], x[1])
+            if sc["laugh"] >= 0.15 and (not best or sc["laugh"] > best[1]): best = ("laugh", sc["laugh"], s)
+            # a picture cut of a wordless sound that is speech removes a word the transcript missed
+            elif x[3] == "nonspeech" and sc["speech"] >= 0.5 and not best: best = ("speech", sc["speech"], s)
+        if best: tag(x, *best)
 
 def report(cfg, cuts, mutes, dump=False, ctx=None):
     global Cx; Cx = ctx

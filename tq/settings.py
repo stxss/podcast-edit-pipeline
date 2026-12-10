@@ -78,7 +78,7 @@ def write(cfg, body):
         for q in p: d = d.setdefault(q, {})
         if d.get(k) != v: d[k] = v; changed.append(i)
     if changed:
-        json.dump(show, open(sp, "w", encoding="utf-8"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8").write("\n")
+        json.dump(show, open(sp, "w", encoding="utf-8", newline="\n"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8", newline="\n").write("\n")
         cfg["_show"] = show
     ep_changed = False
     if "look" in body and body["look"] != (cfg.get("look") or {}): cfg["look"] = body["look"]; ep_changed = True; changed.append("look")
@@ -126,7 +126,7 @@ def node(mode, target, arg=None):
     import tempfile
     srv = tqconfig.premiere_mcp("server"); tmp = os.path.join(tempfile.gettempdir(), "tq_panel")
     os.makedirs(tmp, exist_ok=True); f = os.path.join(tmp, "arg." + ("json" if mode == "tool" else "js" if mode == "uxp" else "jsx"))
-    open(f, "w", encoding="utf-8").write(json.dumps(arg) if mode == "tool" else target)
+    open(f, "w", encoding="utf-8", newline="\n").write(json.dumps(arg) if mode == "tool" else target)
     cmd = ["node", "test/call.mjs", "tool", target, "@" + f] if mode == "tool" else ["node", "test/call.mjs", mode, f, "900"]
     p = subprocess.run(cmd, cwd=srv, capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = p.stdout[p.stdout.find("{"):]
@@ -148,7 +148,7 @@ def edl_stats(W):
 
 def job_rebuild(cfg):
     ep = cfg["_path"]; W = cfg["work"]; before = edl_stats(W)
-    for s in ("build_edl", "make_plan", "fades"): JOB.step(s, lambda s=s: py(s + ".py", ep))
+    for s in ("build_edl", "make_plan"): JOB.step(s, lambda s=s: py(s + ".py", ep))
     after = edl_stats(W); JOB.log(f"before {before}"); JOB.log(f"after  {after}")
     JOB.log("The timeline is unchanged. 'Place on a new copy' lays this cut list on a fresh copy of the sequence.")
 
@@ -285,7 +285,7 @@ def youtube(cfg, target=None, read=True):
         if not isinstance(tl, dict) or "markers" not in tl: raise RuntimeError("unexpected answer from Premiere")
         if tl.get("sequence") and tl["sequence"] != target: raise RuntimeError(f'Premiere answered for "{tl["sequence"]}", not "{target}"')
         tl["_read_at"] = time.strftime("%Y-%m-%d %H:%M")
-        tmp = cache + ".tmp"; json.dump(tl, open(tmp, "w", encoding="utf-8")); os.replace(tmp, cache)
+        tmp = cache + ".tmp"; json.dump(tl, open(tmp, "w", encoding="utf-8", newline="\n")); os.replace(tmp, cache)
     except Exception as e:
         err = (None if not str(e) else "Premiere panel not connected" if "not connected" in str(e)
                else f'"{target}" is not in the project open in Premiere' if "Sequence not found" in str(e) else str(e)[:300]); tl = None
@@ -344,17 +344,26 @@ def yt_parts_write(cfg, body):
     if sh:
         sp = show_path(cfg); show = json.load(open(sp, encoding="utf-8")); y = show.setdefault("youtube", {})
         for k, v in sh.items(): y[{"show_links": "links", "show_tags": "tags"}.get(k, k)] = v
-        json.dump(show, open(sp, "w", encoding="utf-8"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8").write("\n")
+        json.dump(show, open(sp, "w", encoding="utf-8", newline="\n"), indent=1, ensure_ascii=False); open(sp, "a", encoding="utf-8", newline="\n").write("\n")
         cfg["_show"] = show; changed += list(sh)
     return {"ok": True, "changed": changed, **yt_parts(cfg)}
 
 
+def job_repace(cfg):
+    """A pacing value changed during the review: the cut list again WITHOUT the review applied (the panel's rows are
+    built on that; build_edl applies review.json once the review is done), so the Listen tab plays the new pacing."""
+    ep = cfg["_path"]; W = cfg["work"]; before = edl_stats(W)
+    JOB.step("build_edl --no-review", lambda: py("build_edl.py", ep, "--no-review"))
+    for s in ("make_plan", "fades"): JOB.step(s, lambda s=s: py(s + ".py", ep))
+    JOB.log(f"before {before}"); JOB.log(f"after  {edl_stats(W)}")
+
+
 def run(cfg, body, after_rebuild=None):
     job = body.get("job"); target = body.get("target") or cfg.get("review_sequence")
-    def rebuild():
-        job_rebuild(cfg)
+    def rebuild(fn=job_rebuild):
+        fn(cfg)
         if after_rebuild: JOB.step("reload the panel's data", after_rebuild)
-    fns = {"rebuild": rebuild, "look": lambda: job_look(cfg), "place": lambda: job_place(cfg, body.get("new_name")),
+    fns = {"rebuild": rebuild, "repace": lambda: rebuild(job_repace), "look": lambda: job_look(cfg), "place": lambda: job_place(cfg, body.get("new_name")),
            "fades": lambda: job_fades(cfg, target), "levels": lambda: job_levels(cfg, target)}
     if job not in fns: return {"ok": False, "error": "unknown job"}
     if job in ("fades", "levels") and not target: return {"ok": False, "error": "no target sequence"}

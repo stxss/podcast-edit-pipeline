@@ -19,9 +19,8 @@ To try a changed tool without restarting Claude: `node test/call.mjs tool <name>
 The write tools put an empty "park" sequence (spec.park_sequence) in front while they edit, then bring the target back
 and close the park tab; results carry parked_on.
 
-`09_dialogue_fades.js` (volume-keyframe fades, fallback for audio transitions) is a step script, sent with
-`python tq/step.py <episode> 09_dialogue_fades.js` -> ppro_execute_script (__WORK__ = work dir, __SEQ__ = sequence).
-A show profile can keep its own fallback scripts in `<show>/premiere/`; step.py finds them by file name.
+A show profile can keep its own fallback step scripts in `<show>/premiere/`: `python tq/step.py <episode> <file>` prints
+one with __WORK__ (work dir) and __SEQ__ (sequence) filled in, for ppro_execute_script.
 
 Rules learned the hard way (UXP API, Premiere 26.5):
 - Open timelines: with several long sequences open as timeline tabs (or a long nest in front), UXP objects go stale
@@ -47,7 +46,6 @@ Rules learned the hard way (UXP API, Premiere 26.5):
 - createMoveAction moves clips but NOT their transitions (they get stranded). Don't move clips that carry transitions; use nests.
 - No audio transitions in UXP at all. Use the MCP tool ppro_audio_transitions (CEP 'MCP QE Helper', QE DOM).
   It skips edges that already have a transition (QE addTransition REPLACES them - it ate hand-made Custom Fades in a test).
-  Don't combine with 09_dialogue_fades.js (volume keyframes): pick one.
 - Per-cut fades: use ppro_audio_transitions with edges / plan_file. The old per-fade call (from=t-0.05, to=t+0.05) picks
   the clip STARTING at t and rewrites its END edge, not the cut at t (at a back-to-back cut the crossfade belongs to the
   previous clip's end). edges matches the clip edge at t itself.

@@ -3,9 +3,8 @@
 # local.json (gitignored, copy local.example.json) holds what differs between machines:
 #   show_dir        default show profile folder (holds show.json and episodes/), so scripts accept "EP01" for an episode
 #   media_root      folder with the raw episode folders; per show: "shows": {"<show id>": {"media_root": ...}}
-#   premiere_mcp    clone of the premiere-mcp repo (fill_holes.py runs its server/src/transcribe.py)
+#   premiere_mcp    clone of the premiere-mcp repo (the review panel's Settings tab calls its tools)
 #   gpu_python      Python with torch + torchaudio (align.py, verify_cuts.py); "" = the one running the script
-#   whisper_python  Python with faster-whisper (fill_holes.py); "" = the one running the script
 #   ffmpeg          ffmpeg executable ("ffmpeg" = from PATH)
 # It is looked up in the repo root and its parents (so git worktrees nested in the checkout find it),
 # or at the path in the TQ_LOCAL environment variable.
@@ -125,7 +124,7 @@ def save(cfg, path=None):
     if orig:
         if orig["work"] is not None: out["work"] = orig["work"]
         if orig["raw"] is not None: out["raw"] = orig["raw"]
-    json.dump(out, open(path, "w", encoding="utf-8"), indent=1)
+    json.dump(out, open(path, "w", encoding="utf-8", newline="\n"), indent=1)
 
 
 # ---- speakers ----
@@ -141,8 +140,55 @@ def setting(cfg, section, key, default):
 
 
 def ffmpeg(): return local().get("ffmpeg") or "ffmpeg"
-def gpu_python(): return local().get("gpu_python") or sys.executable
-def whisper_python(): return local().get("whisper_python") or sys.executable
+
+
+def warm(load):
+    """For a GPU step. load() imports torch / loads a model (3-6 s). Returns gpu(fn, *args): runs fn(*args) once load()
+    has run, and returns its result; gpu() alone only waits for the load.
+    Plain run: load() runs on the first call, everything on this thread. With --warm (run_post starts the step before
+    its inputs exist): load() starts now on a worker thread and this waits for "go" on stdin (= the inputs are written),
+    so the load overlaps the steps before it. Every fn then runs on that worker: a CUDA model loaded on one thread and
+    used on another made the process exit with code 127 on Windows. End such a run with warm_exit()."""
+    if "--warm" not in sys.argv:
+        done = []
+        def gpu(fn=None, *a):
+            if not done: done.append(1); load()
+            return fn(*a) if fn else None
+        return gpu
+    import threading, queue
+    global _warm
+    q = queue.Queue(); state = {"loaded": False, "err": None}
+    def worker():
+        try: load()
+        except BaseException as e: state["err"] = e
+        state["loaded"] = True
+        while True:
+            job = q.get()
+            if job is None: return
+            fn, a, box, ev = job
+            try:
+                if state["err"]: raise state["err"]
+                box.append((True, fn(*a) if fn else None))
+            except BaseException as e: box.append((False, e))
+            ev.set()
+    t = threading.Thread(target=worker, daemon=True); t.start(); _warm = (t, q, state)
+    if sys.stdin.readline().strip() != "go": os._exit(1)        # run_post stopped (a step before this one failed)
+    def gpu(fn=None, *a):
+        box = []; ev = threading.Event(); q.put((fn, a, box, ev)); ev.wait(); ok, v = box[0]
+        if not ok: raise v
+        return v
+    return gpu
+
+
+_warm = None
+def warm_exit():
+    """After a --warm run: a model still loading was not needed, so exit now instead of waiting for it; else stop the
+    worker and exit normally."""
+    if _warm is None: return
+    t, q, state = _warm
+    if not state["loaded"]: sys.stdout.flush(); sys.stderr.flush(); os._exit(0)
+    q.put(None); t.join()
+def gpu_python(): return os.environ.get("TQ_GPU_PYTHON") or local().get("gpu_python") or sys.executable
 
 
 def premiere_mcp(*parts):
@@ -155,7 +201,7 @@ def premiere_mcp(*parts):
 if __name__ == "__main__":   # python tq/tqconfig.py [EPxx | path/to/EPxx.json] -> show what this machine resolves
     L = local()
     print("local.json:", L.get("_file") or "(none)")
-    for k in ("show_dir", "media_root", "premiere_mcp", "gpu_python", "whisper_python", "ffmpeg"):
+    for k in ("show_dir", "media_root", "premiere_mcp", "gpu_python", "ffmpeg"):
         print(f"  {k}: {L.get(k, '')!r}")
     if len(sys.argv) > 1:
         c = load(sys.argv[1]); print("show:", c["_show"].get("name"), "speakers:", speakers(c), "shift_s:", c["_shift"])

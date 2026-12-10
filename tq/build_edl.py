@@ -1,13 +1,12 @@
 # Cut list builder. Usage: python tq/build_edl.py <episode> [--no-review]
 # Time base = the first speaker's audio clock (reference audio). Per-episode values come from the episode config,
 # speakers and tuning from the show profile (show.json "cut").
-import json, re, os, sys
+import json, re, os, sys, bisect, itertools
 import numpy as np
 HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import tqconfig; CFG=tqconfig.load(sys.argv[1]); os.chdir(CFG["work"])
 from vadlib import load_db, runs, close, open_, shift
-import fillers as F
-F.W = os.getcwd()
+import fillers as F, wave
 HOP=0.01; FPS=30
 # pacing (defaults measured on an editor's own cuts): pauses < MERGE_GAP are left alone; when a pause is cut,
 # keep ~TAIL after the last word and ~HEAD before the next one
@@ -54,7 +53,7 @@ removed={s:np.zeros(N,bool) for s in S}
 fillmask=np.zeros(N,bool)   # where a filler (transcribed or acoustic) was removed: the pause after it gets a tighter buffer
 # ---- review panel decisions (tq/review.py -> review.json) ----
 REVIEW=json.load(open("review.json")) if os.path.exists("review.json") and "--no-review" not in sys.argv else {"decisions":{}}
-def _rid(kind,spk,a,b): return f"{kind}|{spk}|{a:.2f}|{b:.2f}"
+from truth import cut_id as _rid   # the review panel's item ids
 # a2/b2 = edges the editor set by hand in the panel; user_cuts = cuts drawn in the panel. Both are PINNED: exact frame edges, never moved/undone.
 _ed=lambda d: d.get("a2") is not None
 UNDO={k for k,d in REVIEW["decisions"].items() if d["group"]=="edl" and (d["action"]=="keep" or _ed(d))}
@@ -102,10 +101,10 @@ for a,b,spk,kind in PINNED:        # hand-set edges: no snapping
     for s in S: removed[s][idx(a):idx(b)]=True
     log.append((round(a,3),round(b,3),spk,"review:"+kind))
 for s in S:
-    ws=W[s]
+    ws=W[s]; nw=[norm(x["w"]) for x in ws]
     for i,w in enumerate(ws):
         if w["s"]<SHOW_START or w["e"]>SHOW_END: continue
-        t=norm(w["w"]); rng=None
+        t=nw[i]; rng=None
         if t in FILLERS:
             a,b=w["s"],w["e"]
             if i+1<len(ws): b=min(b+0.05,ws[i+1]["s"])
@@ -114,9 +113,9 @@ for s in S:
         else:
             for k in (1,2,3,4,5):
                 if i+2*k<=len(ws):
-                    A=[norm(x["w"]) for x in ws[i:i+k]]; B=[norm(x["w"]) for x in ws[i+k:i+2*k]]
+                    A=nw[i:i+k]; B=nw[i+k:i+2*k]
                     rh=(k==1 and A[0] in KEEP_REPEATS)
-                    if all(a in KEEP_REPEATS for a in A) and ((i+3*k<=len(ws) and [norm(x["w"]) for x in ws[i+2*k:i+3*k]]==A) or (i-k>=0 and [norm(x["w"]) for x in ws[i-k:i]]==A)): rh=True
+                    if all(a in KEEP_REPEATS for a in A) and ((i+3*k<=len(ws) and nw[i+2*k:i+3*k]==A) or (i-k>=0 and nw[i-k:i]==A)): rh=True
                     loose=ws[i+k]["s"]-ws[i]["s"]<MIN_PAUSE_CUT and not all(x["ok"] for x in ws[i:i+2*k])   # short cut on loose word times: skip
                     if A==B and all(A) and not rh and not loose and ws[i+k]["s"]-ws[i+k-1]["e"]<1.0 and ws[i+2*k-1]["e"]-ws[i]["s"]<3.0:
                         rng=(ws[i]["s"],ws[i+k]["s"],"repeat:"+" ".join(A)); break
@@ -139,11 +138,13 @@ for s in S:
 for s in S:
     # pitch features only where a candidate run is (they cost an FFT per 10 ms frame: 7 s per episode when computed
     # for the whole recording, bit-identical when computed per run because each frame depends only on its own window)
-    x=F.audio(s); nfr=(len(x)-F.WIN)//F.HOP; sh=0 if s==S[0] else int(round(SH[s]/HOP))
+    wv=wave.open(s+".wav"); nfr=(wv.getnframes()-F.WIN)//F.HOP; sh=0 if s==S[0] else int(round(SH[s]/HOP))
     n=min(nfr+sh,N)
-    def feat(a,b,x=x,nfr=nfr,sh=sh):   # reference frames [a,b) -> (strength, f0); frames the shift pads read 0.0 / 100.0
+    def feat(a,b,wv=wv,nfr=nfr,sh=sh):   # reference frames [a,b) -> (strength, f0); frames the shift pads read 0.0 / 100.0
         st=np.zeros(b-a); f0=np.full(b-a,100.0); c0,c1=max(a-sh,0),min(b-sh,nfr)
-        if c1>c0: _,st[c0-(a-sh):c1-(a-sh)],f0[c0-(a-sh):c1-(a-sh)]=F._feat(x,c0,c1)
+        if c1>c0:   # only the samples these frames' windows cover are read
+            wv.setpos(c0*F.HOP); x=np.frombuffer(wv.readframes((c1-c0-1)*F.HOP+F.WIN),np.int16).astype(np.float32)/32768
+            _,st[c0-(a-sh):c1-(a-sh)],f0[c0-(a-sh):c1-(a-sh)]=F._feat(x,0,c1-c0)
         return st,f0
     cov=np.zeros(n,bool)
     _d=json.load(open(TR[s])); _o=SH[s]
@@ -192,8 +193,16 @@ for a,b in hard:
     if segs and fa<=segs[-1][1]: segs[-1][1]=max(segs[-1][1],fb)
     else: segs.append([fa,fb])
 # ---- refine cut points: never inside a kept word, land on the quietest frame nearby ----
-E=np.max([db[s][:N]-THR[s] for s in S],axis=0)   # >0 = someone audibly talking
-allw=sorted([(w["s"],w["e"]) for s_ in S for w in W[s_]])
+E=_Eq   # >0 = someone audibly talking
+allw=sorted([(w["s"],w["e"]) for s_ in S for w in W[s_]]); _alls=[a for a,_ in allw]
+# the show start/end are the editor's and kept to the frame: one that lands inside a word clips it. Say so (the fix is
+# the config's show start/end, in the gap before / after that word); the engine does not move them.
+for _k,_t in (("start",SHOW_START),("end",SHOW_END)):
+    for s_ in S:
+        for w in W[s_]:
+            if w["s"]+1/FPS<_t<w["e"]-1/FPS and norm(w["w"]) and norm(w["w"]) not in FILLERS:
+                stats.setdefault("show_bound_in_word",[]).append(f"show {_k} {_t:.2f} is inside {s_}'s word {w['w'].strip()!r} {w['s']:.2f}-{w['e']:.2f}")
+                print(f"WARNING: show {_k} {_t:.2f} s is inside {s_}'s word {w['w'].strip()!r} ({w['s']:.2f}-{w['e']:.2f}): set it in the gap before/after",file=sys.stderr)
 def fquiet(t,lo,hi):
     best=None
     for f in range(int(np.floor((t+lo)*FPS)),int(np.ceil((t+hi)*FPS))+1):
@@ -213,7 +222,7 @@ def free_bwd(t,maxs):
 for k,(fa,fb) in enumerate(segs):
     A,B=fa/FPS,fb/FPS
     fwd=free_fwd(B,TAIL+0.02); bwd=free_bwd(A,HEAD+0.02)
-    kw=[(a,b) for a,b in allw if a<B and b>A and (b-a)<1.2]
+    kw=[(a,b) for a,b in allw[bisect.bisect_left(_alls,A-1.3):bisect.bisect_left(_alls,B)] if a<B and b>A and (b-a)<1.2]
     tB,tA=B,A
     if kw:
         tB=max(B,min(max(b for _,b in kw)+TAIL,B+fwd))
@@ -312,15 +321,11 @@ segs=[[max(a,_SF),min(b,_EF)] for a,b in segs if min(b,_EF)-max(a,_SF)>0]
 # ---- layout: split ("both") by default, solo for long single-speaker stretches ----
 SOLO_MIN=_c("solo_min_s",110.0); SOLO_ENTER=_c("solo_enter_s",4.0); SOLO_ABSORB=_c("solo_absorb_s",2.5)
 SP=np.array([speech[s] for s in S]); NACT=SP.sum(0)
-lab=np.zeros(N,np.int8); cur=0
-for i in range(lo,hi):
-    if NACT[i]==1: cur=int(np.argmax(SP[:,i]))
-    lab[i]=cur
-rl=[]; i=lo
-while i<hi:
-    j=i
-    while j<hi and lab[j]==lab[i]: j+=1
-    rl.append([i,j,int(lab[i])]); i=j
+lab=np.zeros(N,np.int8)   # who holds the floor: the last speaker who talked alone (speaker 0 before anyone did)
+_last=np.where(NACT[lo:hi]==1,np.arange(hi-lo),-1); np.maximum.accumulate(_last,out=_last)
+lab[lo:hi]=np.where(_last>=0,np.argmax(SP[:,lo:hi],axis=0)[np.maximum(_last,0)],0)
+_ch=[0]+(np.flatnonzero(np.diff(lab[lo:hi]))+1).tolist()+[max(hi-lo,0)]
+rl=[[lo+x,lo+y,int(lab[lo+x])] for x,y in zip(_ch,_ch[1:]) if y>x]
 changed=True
 while changed:   # absorb short interjections (backchannels) into the surrounding floor-holder
     changed=False; out=[]
@@ -353,6 +358,10 @@ for fa,fb in segs:
             else: pieces.append([a,bnd,lay])
         a=bnd
 # ---- audio gating: each mic only while its owner talks (drops bleed from the other mics + backchannels) ----
+try:
+    import sound_events as _SE
+    if _SE.label(CFG["work"],S[0],0,1) is None: _SE=None
+except Exception: _SE=None
 _GATE_BC={"yeah","right","mm","hmm","mhm","mmhmm","okay","ok","sure","exactly","yep","true","totally","uhhuh","yes","nice","wow","oh","yeah.","right.","um","uh"}
 _pic=np.zeros(N,bool)
 for fa,fb in segs: _pic[int(fa/FPS/HOP):int(fb/FPS/HOP)]=True
@@ -363,14 +372,18 @@ def gate(s):
     v=open_(V[s]&~(removed[s]&~_pic),12)
     oth=np.logical_or.reduce([speech[o] for o in tqconfig.others(CFG,s)])
     isl=runs(v)
+    # words that make an island a started sentence, not a backchannel: starts sorted + running max of the ends
+    _cl=lambda w: (w["n"] if "n" in w else w.get("w","")).lower().strip(",.?!-[] ")
+    _rw=sorted((w["s"],w["e"]) for w in W[s] if _cl(w) and _cl(w) not in _GATE_BC); _rs=[x for x,_ in _rw]; _re=list(itertools.accumulate((y for _,y in _rw),max))
     for k,(a,b) in enumerate(isl):
         # drop ISOLATED backchannels sitting on the other speaker ("yeah", "right")
         prev_gap=(a-isl[k-1][1]) if k>0 else 999
         next_gap=(isl[k+1][0]-b) if k+1<len(isl) else 999
         if (b-a)*HOP<1.0 and oth[max(0,a-30):b+30].mean()>0.6 and prev_gap>60 and next_gap>60:
-            said=[w["n"] if "n" in w else w.get("w","") for w in W[s] if w["s"]<(b+5)*HOP and w["e"]>(a-5)*HOP]
-            said=[x.lower().strip(",.?!-[] ") for x in said if x and x.strip(",.?!-[] ")]
-            if said and any(x not in _GATE_BC for x in said): continue   # real words (a started sentence), not a backchannel
+            _k=bisect.bisect_left(_rs,(b+5)*HOP)
+            if _k and _re[_k-1]>(a-5)*HOP: continue   # real words (a started sentence), not a backchannel
+            # a laugh is a reaction the listener hears, not bleed: it stays (tq/sound_events.py; the editor, EP11)
+            if _SE and (_SE.label(CFG["work"],s,a*HOP,b*HOP) or {}).get("laugh",0)>=0.15: stats["gate_laughs_kept"]=stats.get("gate_laughs_kept",0)+1; continue
             v[a:b]=False
     v=close(v,80)                       # bridge pauses < 0.8 s
     # never cut through a transcribed word of this speaker
@@ -418,10 +431,10 @@ for s in S:
 # on one speaker's track, the editor deleted 88 of them by hand. A wordless piece above the threshold (laugh, breath) stays.
 if _c("drop_wordless_audio",True):
     for s in S:
-        keep=[]
+        keep=[]; _ws=sorted((w["s"],w["e"]) for w in W[s]); _st=[x for x,_ in _ws]; _mx=np.maximum.accumulate([y for _,y in _ws]) if _ws else []
         for a,b in audio[s]:
-            ta,tb=a/FPS,b/FPS
-            if not any(w["s"]<tb and w["e"]>ta for w in W[s]) and db[s][idx(ta):max(idx(tb),idx(ta)+1)].max()<=THR[s]:
+            ta,tb=a/FPS,b/FPS; _k=bisect.bisect_left(_st,tb)
+            if not (_k and _mx[_k-1]>ta) and db[s][idx(ta):max(idx(tb),idx(ta)+1)].max()<=THR[s]:
                 stats["audio_wordless_dropped"]=stats.get("audio_wordless_dropped",0)+1; continue
             keep.append([a,b])
         audio[s]=keep
@@ -430,5 +443,5 @@ stats.update({"segments":len(segs),"source_min":round((SHOW_END-SHOW_START)/60,2
   "removed_pct":round(100*(1-out_len/(SHOW_END-SHOW_START)),1),"pieces":len(pieces),
   "solo":solo,"audio_clips":{s:len(audio[s]) for s in S}})
 stats["review_fades"]=len(FADES)
-json.dump({"segments":segs,"video":pieces,"audio":audio,"stats":stats,"cuts":log,"fades":FADES},open("edl.json","w"))
+open("edl.json","w").write(json.dumps({"segments":segs,"video":pieces,"audio":audio,"stats":stats,"cuts":log,"fades":FADES}))   # dumps: the C encoder (json.dump to a file is pure Python)
 print(json.dumps(stats))

@@ -1,4 +1,5 @@
-# Turns edl.json into plan.json (every Premiere clip placement, layout, markers). Usage: python tq/make_plan.py <episode>
+# Turns edl.json into plan.json (every Premiere clip placement, layout, markers) and fades.json (fade lengths per
+# dialogue clip, for the review panel). Usage: python tq/make_plan.py <episode>
 # Track layout, template items, intro/outro nests and transforms come from the show profile (show.json "premiere").
 # plan.json["spec"] carries all of it resolved, so the premiere-mcp batch tools need nothing else.
 import json, os, sys
@@ -131,7 +132,8 @@ spec=dict(
   clear_tracks=layout_tracks+[TRK["audio"][s] for s in S], keep_markers=PR.get("keep_markers",[]),
   strip_audio_of=[BG["key"]] if BG and BG.get("strip_audio") else [],
   divider=dict(track=PR["divider"]["track"],item=PR["divider"]["key"]) if PR.get("divider") else None,
-  layout_transition=PR.get("layout_transition"),
+  # per machine: local.json "layout_transition" (any of id / frames / alignment) overrides the show's choice
+  layout_transition={**(PR.get("layout_transition") or {}), **(tqconfig.local().get("layout_transition") or {})} or None,
   speaker_tracks=[TRK["solo"][s] for s in S]+[TRK["split"][s] for s in S],
   split_transforms={TRK["split"][s]:_split_tf(s) for s in S if s in PR.get("split_transforms",{})},
   outro_slide=PR.get("outro_slide"),
@@ -144,7 +146,20 @@ plan=dict(audio_fades=audio_fades,fps=FPS,C=C,D=D,U=U,switches=switches,SHOW0=SH
           outro_shift=(SE/FPS)-NO["ref_show_end_s"] if NO and "ref_show_end_s" in NO else None,
           intro_nest=intro_nest,outro_nest=outro_nest,clips=clips,markers=markers,spec=spec)
 if loose: plan["loose"]=loose
-json.dump(plan,open("plan.json","w"))
+open("plan.json","w").write(json.dumps(plan))   # dumps: the C encoder (json.dump to a file is pure Python)
+# fades.json: per dialogue clip, fade-in/out lengths. 60 ms where the mic is audible at the edge, 30 ms elsewhere.
+from vadlib import load_db, shift
+fades=[]
+for s in S:
+    t=TRK["audio"][s]; sh=tqconfig.shift_s(CFG,s); db=shift(load_db(s),int(round(sh*100))); th=CFG["mic_threshold_db"][s]
+    def hot(x,side):
+        i=int(round(x*100)); w=db[i:i+3] if side=="in" else db[max(0,i-3):i]
+        return bool(w.size and w.max()>th+6)
+    for c in clips:
+        if c["t"]!=t: continue
+        a=c["i"]/FPS+sh; b=a+c["d"]/FPS; cap=c["d"]/FPS/3
+        fades.append(dict(t=t,s=c["s"],fi=min(0.06 if hot(a,"in") else 0.03,cap),fo=min(0.06 if hot(b,"out") else 0.03,cap)))
+open("fades.json","w").write(json.dumps(fades))
 from collections import Counter
-print("switches",[x/FPS for x in switches],"D",D/FPS,"U",U/FPS); print("C",C/FPS,"show0",SHOW0/FPS,"SE",SE/FPS,"runs",len(runs),Counter(c["t"] for c in clips), "intro_shift",plan["intro_shift"],"outro_shift",plan["outro_shift"])
+print(len(fades),"fades"); print("switches",[x/FPS for x in switches],"D",D/FPS,"U",U/FPS); print("C",C/FPS,"show0",SHOW0/FPS,"SE",SE/FPS,"runs",len(runs),Counter(c["t"] for c in clips), "intro_shift",plan["intro_shift"],"outro_shift",plan["outro_shift"])
 for m in markers: print(round(m["start"],2), m["color"], m["name"])

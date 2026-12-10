@@ -121,7 +121,6 @@ Edit `local.json` (gitignored):
 - `media_root`: folder holding the raw episode folders (episode configs store paths relative to it)
 - `premiere_mcp`: path of the premiere-mcp clone
 - `gpu_python`: Python with torch/torchaudio (empty = the Python you run the script with)
-- `whisper_python`: Python with faster-whisper for `tq/fill_holes.py` (empty = same)
 - `ffmpeg`: ffmpeg executable (`ffmpeg` if on PATH)
 
 Optional: a `CLAUDE.local.md` (gitignored) in the repo root containing `@<show_dir>/SHOW.md` so Claude Code loads the
@@ -158,7 +157,7 @@ python tq/new_episode.py EP01 <raw file per speaker, in show.json order>
 ```
 
 then in Claude Code `/edit-episode EP01`, or step by step as in `CLAUDE.md` (sync, transcribe, `tq/run_post.py`,
-review panel `tq/review.py` on http://127.0.0.1:8790, then the premiere-mcp batch tools).
+review panel `tq/review.py` on http://127.0.0.1:88NN (8800 + episode number), then the premiere-mcp batch tools).
 
 Episode work folders (`<media_root>/<EP>/_work`: wavs, transcripts, edl/plan/review json) stay outside the repo.
 

@@ -15,6 +15,7 @@ import json, os, re, sys, glob, difflib
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import tqconfig
+from audio import db10, load_pcm
 
 FILL = {"um", "uh", "umm", "uhm", "uhh", "er", "erm", "hmm", "mm"}
 TAG = re.compile(r"\[(UM|UH|HMM|MM|AH|ER)\]", re.I)
@@ -35,13 +36,8 @@ def load_any(path):
                 out.append({"s": s, "e": e, "t": t, "raw": txt})
     return sorted(out, key=lambda w: w["s"])
 
-def db10(path):
-    import wave
-    w = wave.open(path); x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32)
-    k = len(x) // 160; return 20 * np.log10(np.sqrt((x[:k * 160].reshape(k, 160) ** 2).mean(1)) + 1e-3) - 20 * np.log10(32768)
-
 def main():
-    cfg = tqconfig.load(sys.argv[1]); W = cfg["work"]; B = os.path.join(W, "bake"); thr = cfg["mic_threshold_db"]
+    cfg = tqconfig.load(sys.argv[1]); W = cfg["work"]; B = os.path.join(W, "bake"); os.makedirs(B, exist_ok=True); thr = cfg["mic_threshold_db"]
     S = tqconfig.speakers(cfg); SH = {x: tqconfig.shift_s(cfg, x) for x in S}
     cands = {"crisper (raw)": "{spk}_tr_crisper.json.orig", "crisper + holes filled (current)": "{spk}_tr_crisper.json"}
     for f in sorted(glob.glob(os.path.join(B, f"*_{S[0]}.json"))):
@@ -91,7 +87,7 @@ def main():
             if "words" in tr["segments"][0] and tr["segments"][0]["words"] and "text" in tr["segments"][0]["words"][0]:   # Premiere -> common format
                 tr = {"segments": [{"words": [{"start": w["start"], "end": w["start"] + w.get("duration", 0), "word": w["text"]} for w in g["words"]]} for g in tr["segments"]]}
             units = AL.tokens_from_transcript(tr)
-            wav = AL.load_wav(os.path.join(W, spk + ".wav"))
+            wav = load_pcm(os.path.join(W, spk + ".wav"))
             r = AL.align_speaker(wav, units, model, tok, aligner, dev)
             sc = [x[2] for u, x in zip(units, r) if x and u["letters"] and not re.search(r"\d", u["word"]) and u["letters"] != ["uh"] and u["letters"] != ["um"]]
             sc = np.array(sc) if sc else np.zeros(1)

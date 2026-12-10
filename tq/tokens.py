@@ -10,6 +10,7 @@ import json, os, sys, re
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import verbatim as VB
+from audio import db10
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import tqconfig
 
 FILLERS = {"um", "uh", "umm", "uhm", "uhh", "er", "erm", "hmm", "mm", "ah"}
@@ -17,11 +18,6 @@ NUMBER_WORDS = set("zero one two three four five six seven eight nine ten eleven
 MIN_GAP = 0.15; RUN = 0.10   # gaps shorter than MIN_GAP are ignored; silence/noise runs shorter than RUN are absorbed
 
 def norm(t): return re.sub(r"[^a-z0-9']", "", t.lower())
-
-def db10(path):
-    import wave
-    w = wave.open(path); x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32)
-    k = len(x) // 160; return 20 * np.log10(np.sqrt((x[:k * 160].reshape(k, 160) ** 2).mean(1)) + 1e-3) - 20 * np.log10(32768)
 
 def build(cfg):
     W = cfg["work"]; thr = cfg["mic_threshold_db"]; S = tqconfig.speakers(cfg)
@@ -38,11 +34,8 @@ def build(cfg):
     def gap(a, b):
         if b - a < MIN_GAP: return
         i, j = int(a * 100), min(n, int(b * 100))
-        runs = []
-        for k in range(i, j):
-            kind = "noise" if loud[k] > 6 else "silence"
-            if runs and runs[-1][0] == kind: runs[-1][2] = k + 1
-            else: runs.append([kind, k, k + 1])
+        on = loud[i:j] > 6; ch = [i] + (np.flatnonzero(np.diff(on)) + 1 + i).tolist() + [j]   # runs of frames of one kind
+        runs = [["noise" if on[x - i] else "silence", x, y] for x, y in zip(ch, ch[1:])] if j > i else []
         merged = []
         for r in runs:
             if merged and (r[2] - r[1] < RUN * 100 or merged[-1][0] == r[0]): merged[-1][2] = r[2]
@@ -97,7 +90,7 @@ def main():
             out.append([round(s, 2), round(e, 2), why])
         print(json.dumps(out, indent=1)); return
     toks = build(cfg)
-    json.dump(toks, open(os.path.join(W, "tokens.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    open(os.path.join(W, "tokens.json"), "w", encoding="utf-8").write(json.dumps(toks, ensure_ascii=False))   # C encoder
     open(os.path.join(W, "tokens.txt"), "w", encoding="utf-8").write(text_view(toks))
     from collections import Counter
     print(len(toks), "tokens", dict(Counter(t["type"] for t in toks)), "->", os.path.join(W, "tokens.txt"))

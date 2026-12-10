@@ -1,4 +1,4 @@
-# Golden-output harness: runs the deterministic part of the pipeline (build_edl, detect, make_plan, fades, tokens) on a
+# Golden-output harness: runs the deterministic part of the pipeline (build_edl, detect, make_plan + fades, tokens) on a
 # FROZEN copy of real episodes and compares every output file with a recorded snapshot, byte for byte.
 # The live work dirs are never written: inputs are copied to <snap>/<EP>/in once, each run works in a scratch copy.
 #
@@ -9,7 +9,7 @@
 import hashlib, json, os, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); TQ = os.path.join(ROOT, "tq")
 SNAP = os.environ.get("TQ_GOLDEN") or os.path.join(ROOT, ".golden")
-STEPS = [("build_edl", []), ("detect", []), ("make_plan", []), ("fades", []), ("tokens", [])]
+STEPS = [("build_edl", []), ("detect", []), ("make_plan", []), ("tokens", [])]
 OUT = ["edl.json", "detections.json", "plan.json", "fades.json", "tokens.json", "tokens.txt"]
 SKIP_IN = set(OUT) | {"run_post.json", "verify.json", "render_check.json"}
 

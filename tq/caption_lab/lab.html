@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Caption Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300..900&family=Montserrat:wght@300..900&family=Outfit:wght@300..900&family=Nunito:wght@300..900&family=Oswald:wght@300..700&family=League+Gothic&family=Archivo+Black&family=Poppins:wght@300;400;500;600;700;800;900&family=Roboto:wght@300..900&family=Open+Sans:wght@300..800&family=Lato:wght@300;400;700;900&family=Playfair+Display:wght@400..900&family=EB+Garamond:wght@400..800&family=Space+Mono:wght@400;700&family=JetBrains+Mono:wght@300..800&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+<script src="/captions.js"></script>
+<style>
+  :root { --bg:#0e0e0f; --panel:#161618; --line:#26262a; --text:#e9e9ea; --soft:#8b8b92; --acc:#f2f1ed; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 Inter, "Segoe UI", Arial, sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 22px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; }
+  header b { font-size:15px; } header .sub { color:var(--soft); } header .sp { flex:1; }
+  #saved { color:var(--soft); font-size:12px; }
+  main { display:grid; grid-template-columns:minmax(260px, 1fr) 12px var(--asideW, clamp(280px, 38%, 480px)); gap:5px; padding:20px 22px; align-items:start; }
+  #split { position:sticky; top:66px; height:calc(100vh - 90px); cursor:col-resize; display:flex; justify-content:center; touch-action:none; }
+  #split::before { content:""; width:3px; height:100%; border-radius:2px; background:#2a2a30; transition:background .15s; }
+  #split:hover::before, #split.on::before { background:#6d8fd6; }
+  body.resizing, body.resizing * { cursor:col-resize !important; user-select:none !important; }
+  body.resizing video { pointer-events:none; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  h2 { margin:0 0 2px; font-size:16px; } h2 small { color:var(--soft); font-size:10px; letter-spacing:.12em; font-weight:600; margin-left:6px; text-transform:uppercase; }
+  .hint { color:var(--soft); margin:0 0 14px; font-size:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:14px 16px; }
+  .f.wide { grid-column:span 2; }
+  .f label { display:block; font-size:10px; letter-spacing:.1em; text-transform:uppercase; color:var(--soft); margin-bottom:6px; font-weight:600; }
+  .f select, .f input[type=number], .f input[type=text] { width:100%; background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 8px; font:inherit; }
+  .f input[type=range] { width:100%; accent-color:#fff; }
+  .f .val { color:var(--soft); font-size:11px; font-family:"JetBrains Mono", monospace; }
+  .row { display:flex; gap:6px; align-items:center; }
+  .colorbox { display:flex; align-items:center; gap:8px; background:#0f0f11; border:1px solid var(--line); border-radius:7px; padding:4px 8px; }
+  .colorbox input[type=color] { width:26px; height:22px; border:0; background:none; padding:0; }
+  .colorbox input[type=text] { border:0; padding:2px; background:none; }
+  .btn { background:#232327; color:var(--text); border:1px solid #333338; border-radius:20px; padding:6px 13px; font:inherit; cursor:pointer; }
+  .btn:hover { background:#2c2c31; } .btn.on { background:var(--acc); color:#111; border-color:var(--acc); }
+  .btn.big { padding:9px 18px; font-weight:600; }
+  .sw { display:flex; flex-wrap:wrap; gap:12px; }
+  .sw .s { width:110px; } .sw .chip { height:56px; border-radius:8px; border:1px solid #333; cursor:pointer; }
+  .sw .s .nm { font-size:12px; margin-top:6px; } .sw .s .hx { color:var(--soft); font:11px "JetBrains Mono", monospace; display:flex; justify-content:space-between; }
+  .sw .s .hx a { color:var(--soft); cursor:pointer; }
+  textarea { width:100%; background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:8px; font:inherit; resize:vertical; }
+  .drop { border:1px dashed #3a3a40; border-radius:10px; padding:20px; text-align:center; color:var(--soft); }
+  .drop.over { border-color:#fff; color:#fff; }
+  .thumbs { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .thumbs img, .thumbs video { height:110px; border-radius:6px; border:1px solid var(--line); }
+  .rule { display:flex; gap:8px; align-items:center; margin-bottom:6px; } .rule span { color:var(--soft); width:22px; font-family:monospace; }
+  .rule input { flex:1; background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font:inherit; }
+  .rule a { color:var(--soft); cursor:pointer; padding:0 6px; }
+  aside { position:sticky; top:66px; }
+  .f label .rs { color:#F5D90A; cursor:pointer; margin-left:4px; text-transform:none; font-size:12px; }
+  .seg { display:flex; background:#0f0f11; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+  .seg button { flex:1; background:none; border:0; color:var(--soft); padding:6px 4px; font:inherit; font-size:12px; cursor:pointer; }
+  .seg button.on { background:var(--acc); color:#111; font-weight:600; }
+  .fontbtn { flex:1; text-align:left; background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font-size:15px; cursor:pointer; }
+  .fontbtn span { font:11px Inter, sans-serif; color:var(--soft); margin-left:6px; }
+  #picker { position:fixed; z-index:50; width:420px; max-height:70vh; display:none; flex-direction:column; background:#141416; border:1px solid #34343a; border-radius:12px; box-shadow:0 20px 60px rgba(0,0,0,.6); }
+  #picker .top { padding:10px; border-bottom:1px solid var(--line); display:flex; gap:6px; }
+  #picker .top input { flex:1; background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font:inherit; }
+  #picker .top select { background:#0f0f11; color:var(--text); border:1px solid var(--line); border-radius:7px; font:inherit; }
+  #picker .list { overflow:auto; padding:4px 0 8px; }
+  #picker .grp { font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--soft); padding:10px 14px 4px; font-weight:600; }
+  #picker .it { display:flex; align-items:center; gap:10px; padding:6px 14px; cursor:pointer; }
+  #picker .it:hover, #picker .it.cur { background:#202024; }
+  #picker .it .nm { flex:1; min-width:0; }
+  #picker .it .nm b { display:block; font-size:20px; font-weight:400; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #picker .it .nm i { font:normal 11px Inter, sans-serif; color:var(--soft); }
+  #picker .star { font-size:17px; color:#55555c; padding:2px 6px; } #picker .star.on { color:#F5D90A; }
+  #picker .msg { color:var(--soft); padding:10px 14px; }
+  #mon { position:relative; height:calc(100vh - 200px); aspect-ratio:9/16; max-width:100%; margin:0 auto; background:#000; border-radius:10px; overflow:hidden; }
+  #mon video { position:absolute; inset:0; width:100%; height:100%; }
+  #ov { position:absolute; left:0; top:0; width:1080px; height:1920px; transform-origin:0 0; pointer-events:none; }
+  #safe { position:absolute; inset:0; pointer-events:none; display:none; }
+  #safe div { position:absolute; background:rgba(255,40,40,0.18); border:1px dashed rgba(255,90,90,0.8); color:#ffb3b3; font-size:10px; padding:3px; }
+  #hidebar { position:relative; height:12px; touch-action:none; background:#222; border-radius:4px; margin:8px 0 4px; cursor:pointer; }
+  #hidebar .h { position:absolute; top:0; bottom:0; background:#5a4a1a; } #hidebar .ph { position:absolute; top:-3px; width:2px; height:14px; background:#fff; }
+  #trk { position:relative; height:var(--trkH, 72px); background:#141416; border:1px solid var(--line); border-radius:8px 8px 0 0; overflow-x:auto; overflow-y:hidden; margin-top:6px; user-select:none; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#3a3a44 #141416; }
+  #trk::-webkit-scrollbar { height:8px; } #trk::-webkit-scrollbar-track { background:#141416; } #trk::-webkit-scrollbar-thumb { background:#3a3a44; border-radius:4px; }
+  #trkgrip { height:9px; background:#1b1b1f; border:1px solid var(--line); border-top:0; border-radius:0 0 8px 8px; cursor:ns-resize; display:flex; justify-content:center; align-items:center; touch-action:none; }
+  #trkgrip::before { content:""; width:34px; height:3px; border-radius:2px; background:#3a3a44; } #trkgrip:hover::before, #trkgrip.on::before { background:#6d8fd6; }
+  #monsplit { height:12px; margin:4px 0 2px; cursor:row-resize; display:flex; align-items:center; touch-action:none; }
+  #monsplit::before { content:""; flex:1; height:3px; border-radius:2px; background:#2a2a30; transition:background .15s; }
+  #monsplit:hover::before, #monsplit.on::before { background:#6d8fd6; }
+  body.vresizing video { pointer-events:none; }
+  body.scrubbing, body.scrubbing * { cursor:grabbing !important; user-select:none !important; }
+  #trk, #trk .cb { cursor:default; }
+  body.vresizing, body.vresizing * { cursor:ns-resize !important; user-select:none !important; }
+  #trk .in { position:relative; height:100%; }
+  #trk .hz { position:absolute; top:0; bottom:0; background:repeating-linear-gradient(135deg,#2a2412 0 6px,#1d1a10 6px 12px); }
+  #trk .wt { position:absolute; bottom:0; height:16px; border-left:1px solid #3a3a42; font:9px Inter, sans-serif; color:#6d6d76; padding-left:2px; white-space:nowrap; }
+  #trk .sec { position:absolute; top:0; height:10px; border-left:1px solid #2c2c33; font:9px "JetBrains Mono", monospace; color:#55555d; padding-left:2px; }
+  #trk .cb { position:absolute; top:13px; bottom:20px; display:flex; align-items:center; background:#2f4f86; border:1px solid #4d74b8; border-radius:5px; color:#e8eefc; font:11px Inter, sans-serif; overflow:hidden; white-space:nowrap; padding:0 9px; cursor:default; box-sizing:border-box; }
+  #trk .cb.ed { background:#6b4a17; border-color:#c58a2a; } #trk .cb.cur { outline:2px solid #fff; }
+  #trk .cb .hl, #trk .cb .hr { position:absolute; top:0; bottom:0; width:7px; cursor:ew-resize; background:rgba(255,255,255,0.18); }
+  #trk .cb .hl { left:0; } #trk .cb .hr { right:0; } #trk .cb .hl:hover, #trk .cb .hr:hover { background:rgba(255,255,255,0.5); }
+  #trk .ph { position:absolute; top:0; bottom:0; width:2px; background:#ff4d4d; pointer-events:none; z-index:3; }
+  #trk .cb.tx { box-shadow:inset 0 -3px 0 #F5D90A; } #trk .cb.gone { background:transparent; border:1px dashed #6d6d76; color:#6d6d76; text-decoration:line-through; }
+  #trk .cb.sel { outline:2px solid #6d8fd6; z-index:2; }
+  #capedit { background:#18181c; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:4px; }
+  #trktip { color:var(--soft); font:11px "JetBrains Mono", monospace; min-height:14px; margin-top:3px; }
+  .ctl { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center; }
+  #tc { margin-left:auto; color:var(--soft); font:12px "JetBrains Mono", monospace; }
+  #now { color:var(--soft); font:12px "JetBrains Mono", monospace; margin-top:6px; min-height:16px; }
+  #buildout { color:var(--soft); font:11px "JetBrains Mono", monospace; white-space:pre-wrap; margin-top:8px; }
+  ol.use { padding-left:18px; color:var(--soft); margin:6px 0 0; } ol.use b { color:var(--text); }
+</style>
+</head>
+<body>
+<div id="picker"><div class="top"><input id="fq" placeholder="Search 1,900+ Google Fonts…"><select id="fcat"><option value="">All</option><option>Sans Serif</option><option>Serif</option><option>Display</option><option>Handwriting</option><option>Monospace</option></select></div><div class="list" id="flist"></div></div>
+<header><b>Caption Lab</b><span class="sub" id="title"></span><span class="sp"></span>
+  <select id="presets" class="btn" title="Load a saved caption style"><option value="">Presets…</option></select>
+  <button class="btn" id="savepre">Save as preset</button>
+  <span id="savebox" style="display:none" class="row"><input id="prename" placeholder="Preset name" style="background:#0f0f11;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font:inherit;width:150px"><button class="btn on" id="presave">Save</button><button class="btn" id="prereplace" style="display:none">Replace it</button><button class="btn" id="precancel">Cancel</button></span>
+  <button class="btn" id="reset" title="Back to the Base preset (keeps palette, rules, examples, favourite fonts). Undo appears next to it.">Reset to Base</button>
+  <button class="btn" id="undo" title="Undo the last reset or preset load" style="display:none">Undo</button>
+  <span id="saved">loading…</span></header>
+<main>
+<div>
+  <section>
+    <h2>Captions <small>talking head</small></h2>
+    <p class="hint">How the captions look and move. Every change autosaves to the show's caption style and shows on the right at once.</p>
+    <div class="grid" id="g_text"></div>
+  </section>
+  <section>
+    <h2>Motion <small>in</small></h2>
+    <p class="hint">How each word comes in. Words always sit in their final place; only opacity, blur and an optional rise animate.</p>
+    <div class="grid" id="g_motion"></div>
+  </section>
+  <section>
+    <h2>Colour palette <small>brand</small></h2>
+    <p class="hint">Brand colours. Click a swatch to use it as the caption colour; shift-click for the highlight colour.</p>
+    <div class="sw" id="pal"></div>
+    <div class="row" style="margin-top:12px"><input type="text" id="palpaste" placeholder="Paste colours: #F2F1ED, #178A3E, rgb(211,36,42)…" style="flex:1;background:#0f0f11;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 9px"><button class="btn" id="paladd">Add these</button></div>
+  </section>
+  <section>
+    <h2>Examples <small>references</small></h2>
+    <p class="hint">Drop screenshots, GIFs or clips of captions you like. They're saved next to the style so Claude can look at them.</p>
+    <div class="drop" id="drop">Drop images or videos here</div>
+    <div class="thumbs" id="thumbs"></div>
+  </section>
+  <section>
+    <h2>Rules <small>for Claude</small></h2>
+    <p class="hint">Plain-language rules Claude follows when it builds captions for a short (it reads them from the style file).</p>
+    <div id="rules"></div>
+    <button class="btn" id="addrule">+ Add a rule</button>
+  </section>
+</div>
+<div id="split" title="Drag to resize the settings and the preview · double-click = default"></div>
+<aside>
+  <div id="mon"><video id="vid" src="/video" playsinline preload="auto"></video><div id="ov"></div><div id="safe"></div></div>
+  <div id="monsplit" title="Drag to make the preview bigger or smaller (the caption track moves with it) · double-click = default"></div>
+  <div id="hidebar" title="Timeline. Shaded = no captions (a card's bubble is up). Click to seek."></div>
+  <div class="row" style="margin-top:8px;gap:6px"><b style="font-size:12px">Caption track</b><span class="hint" style="margin:0;flex:1">drag a caption's edges to change when it comes in / goes out · its text is in the box below</span>
+    <button class="btn" id="zout" title="Zoom out">−</button><button class="btn" id="zin" title="Zoom in">+</button><button class="btn" id="trkreset" title="Every caption back to automatic timing">Reset timing</button></div>
+  <div id="trk" title="Wheel = scroll · Ctrl+wheel or pinch = zoom · drag the bar underneath to make the track taller"><div class="in" id="trkin"></div></div>
+  <div id="trkgrip" title="Drag to resize the track · double-click = default"></div>
+  <div id="trktip"></div>
+  <div id="capedit">
+    <div class="row" style="gap:6px"><b style="font-size:12px">Caption at the playhead</b><span id="ceinfo" class="hint" style="margin:0;flex:1"></span><span id="cesaved" class="hint" style="margin:0"></span></div>
+    <div class="row" style="gap:6px;margin-top:5px"><input id="cet" spellcheck="true" placeholder="no caption at the playhead" style="flex:1;min-width:120px;background:#0f0f11;color:var(--text);border:1px solid #6d8fd6;border-radius:7px;padding:7px 9px;font:14px Inter, sans-serif">
+      <button class="btn" id="cedel" title="Delete this caption (Delete key on the track). It stays dashed on the track so it can come back.">Delete caption</button></div>
+    <div class="row" style="gap:6px;margin-top:5px"><button class="btn" id="ceorig">Original text</button><button class="btn" id="cetime">Automatic timing</button><span class="hint" style="margin:0">saves as you type</span></div>
+  </div>
+  <div class="ctl">
+    <button class="btn" id="play">Play</button>
+    <button class="btn" id="prev">◀ word</button><button class="btn" id="next">word ▶</button>
+    <button class="btn on" id="capt">Captions on</button>
+    <button class="btn" id="snd">Sound off</button>
+    <button class="btn" id="safeb">Safe zones</button>
+    <span id="tc">0.00</span>
+  </div>
+  <div id="now"></div>
+  <section style="margin-top:14px">
+    <div class="row"><button class="btn big on" id="build">Build captions</button><span class="hint" style="margin:0">writes the HyperFrames overlay for this short</span></div>
+    <div id="buildout"></div>
+    <ol class="use">
+      <li>Change anything on the left; it saves by itself and the preview follows.</li>
+      <li>Press <b>Build captions</b>, then tell Claude: <b>"render the captions"</b>. Claude renders the overlay, places it on its own track above the cards, exports and checks the safe zones.</li>
+      <li>Shaded stretches on the timeline bar have no captions (set in the short's <code>hide</code> list, e.g. while a speech bubble is up).</li>
+    </ol>
+  </section>
+</aside>
+</main>
+<script>
+const FONTS = ["Inter","Montserrat","Outfit","Nunito","Oswald","League Gothic","Archivo Black","Poppins","Roboto","Open Sans","Lato","Playfair Display","EB Garamond","Space Mono","JetBrains Mono"];
+const TEXT = [
+  { k:"font", l:"Caption font", t:"font" },
+  { k:"weight", l:"Weight", t:"sel", o:[[300,"Light"],[400,"Regular"],[500,"Medium"],[600,"Semibold"],[700,"Bold"],[800,"Extra bold"],[900,"Black"]], num:true },
+  { k:"size_pct", l:"Size", t:"rng", min:2, max:12, step:0.1, fmt:v=>v+"% of height" },
+  { k:"color", l:"Colour", t:"color" },
+  { k:"across_pct", l:"Across", t:"rng", min:-50, max:100, step:0.5, fmt:v=>ST.align === "center" ? (v == 0 ? "centred" : (v > 0 ? "+" : "") + v + "% from middle") : v + "% from " + (ST.align === "right" ? "right" : "left") },
+  { k:"down_pct", l:"Down", t:"rng", min:0, max:95, step:0.5, fmt:v=>v+"%" },
+  { k:"words_max", l:"Words per caption", t:"sel", o:[[1,"1"],[2,"1-2"],[3,"1-3"],[4,"1-4"],[6,"1-6"]], num:true },
+  { k:"max_letters", l:"Max letters per line", t:"num", min:4, max:40 },
+  { k:"align", l:"Align", t:"seg", o:[["left","Left"],["center","Centre"],["right","Right"],["justify","Justify"]] },
+  { k:"case", l:"Case", t:"sel", o:[["lower","lowercase"],["as_spoken","As spoken"],["upper","UPPERCASE"]] },
+  { k:"punctuation", l:"Punctuation", t:"sel", o:[["hide","Hide"],["keep","Keep"]] },
+  { k:"letter_spacing_em", l:"Letter spacing", t:"rng", min:-0.1, max:0.2, step:0.005, fmt:v=>(v*100).toFixed(1)+"%" },
+  { k:"word_gap_em", l:"Word spacing", t:"rng", min:0, max:0.8, step:0.01, fmt:v=>(v*100).toFixed(0)+"% of size" },
+  { k:"outline_px", l:"Outline", t:"rng", min:0, max:16, step:1, fmt:v=>v?v+"px":"none" },
+  { k:"outline_color", l:"Outline colour", t:"color" },
+  { k:"lines", l:"Lines", t:"sel", o:[[1,"1 line"],[2,"2 lines"]], num:true },
+  { k:"line_spacing", l:"Line spacing", t:"rng", min:0.8, max:1.6, step:0.01, fmt:v=>v+"×" },
+  { k:"shadow", l:"Shadow", t:"sel", o:[["none","None"],["soft","Soft"],["strong","Strong"]] },
+  { k:"highlight", l:"Spoken word colour", t:"hl" },
+];
+const MOTION = [
+  { k:"word_in", l:"Words come in", t:"sel", o:[["each","Each when said"],["together","Whole caption at once"]] },
+  { k:"fade_s", l:"Fade in", t:"rng", min:0, max:1.2, step:0.01, fmt:v=>v+" s" },
+  { k:"ease", l:"Fade curve", t:"sel", o:[["none","Even"],["power1.out","Gentle"],["power2.out","Quick start"],["power3.out","Snappy"]] },
+  { k:"blur_px", l:"Blur in", t:"rng", min:0, max:40, step:1, fmt:v=>v?v+"px":"none" },
+  { k:"rise_px", l:"Rise in", t:"rng", min:0, max:60, step:1, fmt:v=>v?v+"px":"none" },
+  { k:"pause_break_s", l:"New caption after a pause of", t:"rng", min:0.1, max:1.5, step:0.05, fmt:v=>v+" s" },
+  { k:"hold_s", l:"Hold after last word", t:"rng", min:0, max:1.5, step:0.05, fmt:v=>v+" s" },
+];
+let S = null, ST = null, W = null, CH = [], TL = null, fontsUp = [];
+const $ = (id) => document.getElementById(id);
+const vid = $("vid"), ov = $("ov");
+
+function field(f) {
+  const d = document.createElement("div"); d.className = (f.t === "font" || f.t === "seg") ? "f wide" : "f";
+  const v = ST[f.k], bv = BASE ? TQCaptions.withDefaults(BASE)[f.k] : undefined;
+  const diff = BASE && f.t !== "font" && JSON.stringify(v) !== JSON.stringify(bv);
+  let h = `<label>${f.l}${diff ? ` <a class="rs" title="Back to Base (${bv})">↺</a>` : ""}</label>`;
+  if (f.t === "sel") h += `<select>${f.o.map(([a,b])=>`<option value="${a}" ${String(a)===String(v)?"selected":""}>${b}</option>`).join("")}</select>`;
+  else if (f.t === "font") h += `<div class="row"><button class="fontbtn" style="font-family:'${v}'">${v} <span>${ST.font_source === "google" ? "Google Fonts" : ST.font_source === "upload" ? "uploaded" : ""}</span> ▾</button><button class="btn" title="Upload a .ttf/.otf/.woff2">Upload</button><input type="file" accept=".ttf,.otf,.woff,.woff2" hidden></div>`;
+  else if (f.t === "rng") h += `<input type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${v}"><div class="val">${f.fmt(v)}</div>`;
+  else if (f.t === "seg") h += `<div class="seg">${f.o.map(([a,b])=>`<button data-v="${a}" class="${a===v?"on":""}">${b}</button>`).join("")}</div>`;
+  else if (f.t === "num") h += `<input type="number" min="${f.min}" max="${f.max}" value="${v}">`;
+  else if (f.t === "color") h += `<div class="colorbox"><input type="color" value="${v}"><input type="text" value="${v}"></div>`;
+  else if (f.t === "hl") h += `<div class="colorbox"><input type="checkbox" ${v?"checked":""}><input type="color" value="${v||"#F5D90A"}"><input type="text" value="${v||"off"}"></div>`;
+  d.innerHTML = h;
+  const set = (val) => { ST[f.k] = val; changed(); };
+  const rs = d.querySelector(".rs"); if (rs) rs.onclick = () => { ST[f.k] = TQCaptions.withDefaults(BASE)[f.k]; changed(); renderForm(); };
+  if (f.t === "sel") d.querySelector("select").onchange = async (e) => { const val = f.num ? +e.target.value : e.target.value;
+    if (f.k === "weight" && ST.font_source === "google") { ST.weight = val; await useGoogle(ST.font); return; }
+    set(val); };
+  if (f.t === "font") {
+    const fb = d.querySelector(".fontbtn"), b = d.querySelector(".btn"), inp = d.querySelector("input");
+    fb.onclick = (e) => { e.stopPropagation(); openPicker(fb); };
+    b.onclick = () => inp.click();
+    inp.onchange = async () => { const fl = inp.files[0]; if (!fl) return; const r = await upload("fonts", fl);
+      if (r.ok) { await loadUpFont(r.name); ST.font = fontName(r.name); ST.font_file = r.name; ST.font_source = "upload"; changed(); renderForm(); } };
+  }
+  if (f.t === "rng") { const i = d.querySelector("input"), o = d.querySelector(".val"); i.oninput = () => { o.textContent = f.fmt(+i.value); set(+i.value); }; }
+  if (f.t === "seg") d.querySelectorAll("button").forEach(b => b.onclick = () => {
+    // switching alignment re-anchors the captions: centre = the middle, left/right/justify = a margin from that edge
+    if (f.k === "align" && b.dataset.v !== ST.align) ST.across_pct = b.dataset.v === "center" ? 0 : 12;
+    ST[f.k] = b.dataset.v; changed(); renderForm(); });
+  if (f.t === "num") d.querySelector("input").onchange = (e) => set(+e.target.value);
+  if (f.t === "color") { const [c, t] = d.querySelectorAll("input"); c.oninput = () => { t.value = c.value; set(c.value); }; t.onchange = () => { c.value = t.value; set(t.value); }; }
+  if (f.t === "hl") { const [cb, c, t] = d.querySelectorAll("input");
+    const upd = () => { t.value = cb.checked ? c.value : "off"; set(cb.checked ? c.value : null); };
+    cb.onchange = upd; c.oninput = () => { cb.checked = true; upd(); }; }
+  return d;
+}
+function renderForm() {
+  for (const [id, list] of [["g_text", TEXT], ["g_motion", MOTION]]) { const g = $(id); g.innerHTML = ""; list.forEach(f => g.appendChild(field(f))); }
+  renderPalette(); renderRules(); renderExamples();
+}
+function renderPalette() {
+  const p = $("pal"); p.innerHTML = "";
+  (ST.palette || []).forEach((c, i) => {
+    const s = document.createElement("div"); s.className = "s";
+    s.innerHTML = `<div class="chip" style="background:${c.hex}"></div><div class="nm" contenteditable>${c.name||""}</div><div class="hx"><span>${c.hex}</span><a>remove</a></div>`;
+    s.querySelector(".chip").onclick = (e) => { if (e.shiftKey) ST.highlight = c.hex; else ST.color = c.hex; changed(); renderForm(); };
+    s.querySelector(".nm").onblur = (e) => { c.name = e.target.textContent.trim(); changed(); };
+    s.querySelector("a").onclick = () => { ST.palette.splice(i, 1); changed(); renderPalette(); };
+    p.appendChild(s);
+  });
+}
+$("paladd").onclick = () => {
+  const t = $("palpaste").value, out = [];
+  for (const m of t.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b|rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/gi)) {
+    out.push(m[1] ? "#" + m[1].toUpperCase() : "#" + [m[2],m[3],m[4]].map(x=>(+x).toString(16).padStart(2,"0")).join("").toUpperCase()); }
+  ST.palette = (ST.palette || []).concat(out.map(hex => ({ hex, name: "" }))); $("palpaste").value = ""; changed(); renderPalette();
+};
+function renderRules() {
+  const r = $("rules"); r.innerHTML = "";
+  (ST.rules || []).forEach((t, i) => {
+    const d = document.createElement("div"); d.className = "rule";
+    d.innerHTML = `<span>#${String(i+1).padStart(2,"0")}</span><input value=""><a>×</a>`;
+    const inp = d.querySelector("input"); inp.value = t;
+    inp.onchange = () => { ST.rules[i] = inp.value; changed(); };
+    d.querySelector("a").onclick = () => { ST.rules.splice(i, 1); changed(); renderRules(); };
+    r.appendChild(d);
+  });
+}
+$("addrule").onclick = () => { ST.rules = (ST.rules || []).concat([""]); renderRules(); const ins = $("rules").querySelectorAll("input"); ins[ins.length-1].focus(); };
+function renderExamples() {
+  const t = $("thumbs"); t.innerHTML = "";
+  (S.examples || []).forEach(n => { const v = /\.(mp4|mov|webm)$/i.test(n);
+    const e = document.createElement(v ? "video" : "img"); e.src = "/examples/" + encodeURIComponent(n); e.title = n;
+    if (v) { e.muted = true; e.loop = true; e.autoplay = true; } t.appendChild(e); });
+}
+const drop = $("drop");
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("over");
+  for (const f of e.dataTransfer.files) { const r = await upload("examples", f); if (r.ok) S.examples.push(r.name); else alert(r.error); }
+  renderExamples(); };
+async function upload(kind, file) {
+  const r = await fetch(`/api/upload?kind=${kind}&name=${encodeURIComponent(file.name)}`, { method:"POST", body: file });
+  return r.json();
+}
+const fontName = (file) => file.replace(/\.(ttf|otf|woff2?)$/i, "");
+async function loadUpFont(file) {
+  const ff = new FontFace(fontName(file), `url(/fonts/${encodeURIComponent(file)})`, { weight:"100 900" });
+  await ff.load(); document.fonts.add(ff); fontsUp.push({ name: fontName(file), file });
+}
+
+// ---- preview: same engine as the render
+let saveT = null, styleEl = document.createElement("style"); document.head.appendChild(styleEl);
+function rebuild() {
+  ghostCache = null;
+  CH = TQCaptions.chunk(W, ST, S.short);
+  styleEl.textContent = TQCaptions.css(ST, S.short, "#ov", "/fonts/").replace(/@font-face[^}]*}/, "");
+  ov.innerHTML = TQCaptions.html(CH, false);
+  if (TL) TL.kill();
+  TL = TQCaptions.timeline(gsap, CH, ST);
+  renderTrack(); draw(true);
+}
+let arrowT = null;
+function changed() {
+  clearTimeout(arrowT); arrowT = setTimeout(() => { if (!document.activeElement || document.activeElement.type !== "range") renderArrows(); }, 300);
+  rebuild(); $("saved").textContent = "saving…"; clearTimeout(saveT);
+  saveT = setTimeout(async () => {
+    const r = await fetch("/api/style", { method:"POST", body: JSON.stringify(ST) });
+    $("saved").textContent = r.ok ? "saved · " + S.short.style_file : "SAVE FAILED";
+  }, 400);
+}
+let lastT = -1, capOn = true;
+function draw(force) {
+  if (!S || !TL) return;
+  const t = vid.currentTime;
+  if (!force && t === lastT) return; lastT = t;
+  let cur = null;
+  ov.querySelectorAll(".cap").forEach((el) => { const s = +el.dataset.s, e = +el.dataset.e, on = capOn && s <= t && t < e;
+    el.style.display = on ? "" : "none"; if (on) cur = el; });
+  TL && TL.seek(t, false);
+  $("tc").textContent = t.toFixed(2) + " / " + S.short.end.toFixed(2);
+  $("now").textContent = cur ? `caption ${cur.id.slice(1)} · ${(+cur.dataset.s).toFixed(2)}–${(+cur.dataset.e).toFixed(2)} s · ${cur.textContent}` : "no caption here";
+  const ph = $("hidebar").querySelector(".ph"); if (ph) ph.style.left = (100 * t / S.short.end) + "%";
+  trackPlayhead(t, cur); syncEditor(t);
+}
+(function loop() { draw(false); requestAnimationFrame(loop); })();
+// ---- divider between the settings and the preview: drag to resize (remembered in this browser), double-click = default
+const MIN_ASIDE = 260, MIN_LEFT = 260;
+function setAside(px) {
+  const main = document.querySelector("main"), max = main.clientWidth - 44 - 17 - MIN_LEFT;
+  if (px == null) { document.documentElement.style.removeProperty("--asideW"); localStorage.removeItem("tqcap_aside"); }
+  else { px = Math.round(Math.max(MIN_ASIDE, Math.min(max, px))); document.documentElement.style.setProperty("--asideW", px + "px"); localStorage.setItem("tqcap_aside", px); }
+  sizeMon();
+}
+// the preview's size is its own: set by the divider under it (remembered), not by the middle divider.
+// The middle divider only shrinks it when the column gets narrower than the preview.
+let MON_H = null;
+function sizeMon() {
+  const m = $("mon"), w = document.querySelector("aside").clientWidth;
+  if (MON_H == null) MON_H = +localStorage.getItem("tqcap_monh") || Math.max(200, Math.min(window.innerHeight - 200, w * 16 / 9));
+  m.style.height = Math.max(160, Math.min(MON_H, w * 16 / 9)) + "px";
+  if (S) fit();
+}
+(() => {
+  const g = $("monsplit"); let y0 = 0, h0 = 0;
+  g.addEventListener("pointerdown", (e) => { e.preventDefault(); try { g.setPointerCapture(e.pointerId); } catch (_) {} y0 = e.clientY; h0 = $("mon").getBoundingClientRect().height; g.classList.add("on"); document.body.classList.add("vresizing"); });
+  g.addEventListener("pointermove", (e) => { if (!g.classList.contains("on")) return;
+    const w = document.querySelector("aside").clientWidth; MON_H = Math.round(Math.max(160, Math.min(w * 16 / 9, h0 + e.clientY - y0)));
+    localStorage.setItem("tqcap_monh", MON_H); sizeMon(); });
+  const end = () => { g.classList.remove("on"); document.body.classList.remove("vresizing"); };
+  g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
+  g.addEventListener("dblclick", () => { localStorage.removeItem("tqcap_monh"); MON_H = null; sizeMon(); });
+})();
+(() => {
+  const sp = $("split"); let x0 = 0, w0 = 0;
+  sp.addEventListener("pointerdown", (e) => { e.preventDefault(); try { sp.setPointerCapture(e.pointerId); } catch (_) {} x0 = e.clientX; w0 = document.querySelector("aside").getBoundingClientRect().width; sp.classList.add("on"); document.body.classList.add("resizing"); });
+  sp.addEventListener("pointermove", (e) => { if (sp.classList.contains("on")) setAside(w0 - (e.clientX - x0)); });
+  const end = () => { sp.classList.remove("on"); document.body.classList.remove("resizing"); };
+  sp.addEventListener("pointerup", end); sp.addEventListener("pointercancel", end);
+  sp.addEventListener("dblclick", () => setAside(null));
+  const saved = +localStorage.getItem("tqcap_aside"); if (saved) setAside(saved); else sizeMon();
+  window.addEventListener("resize", () => { const v = +localStorage.getItem("tqcap_aside"); if (v) setAside(v); else sizeMon(); });
+})();
+function fit() { const m = $("mon"); ov.style.transform = `scale(${m.clientWidth / S.short.width})`; drawSafe(); }
+window.addEventListener("resize", () => S && fit());
+function drawSafe() {
+  // approximate platform UI (1080x1920): bottom caption/description band and the right-hand button column
+  const k = $("mon").clientWidth / 1080, z = $("safe");
+  z.innerHTML = [["bottom UI (title, description)", 0, 1340, 1080, 580], ["right buttons", 900, 760, 180, 580], ["top bar", 0, 0, 1080, 140]]
+    .map(([l, x, y, w, h]) => `<div style="left:${x*k}px;top:${y*k}px;width:${w*k}px;height:${h*k}px">${l}</div>`).join("");
+}
+$("play").onclick = () => { if (vid.paused) { vid.play(); } else vid.pause(); };
+vid.onplay = () => $("play").textContent = "Pause"; vid.onpause = () => $("play").textContent = "Play";
+vid.muted = true;
+$("snd").onclick = () => { vid.muted = !vid.muted; $("snd").textContent = vid.muted ? "Sound off" : "Sound on"; $("snd").classList.toggle("on", !vid.muted); };
+$("capt").onclick = () => { capOn = !capOn; $("capt").textContent = capOn ? "Captions on" : "Captions off"; $("capt").classList.toggle("on", capOn); draw(true); };
+$("safeb").onclick = () => { const z = $("safe"); const on = z.style.display !== "block"; z.style.display = on ? "block" : "none"; $("safeb").classList.toggle("on", on); };
+const starts = () => CH.flatMap(c => c.words.map(w => Math.max(w.s, c.s)));
+$("next").onclick = () => { vid.pause(); const t = starts().find(s => s > vid.currentTime + 0.01); if (t != null) vid.currentTime = t + 0.4; };
+$("prev").onclick = () => { vid.pause(); const ss = starts().filter(s => s < vid.currentTime - 0.45); if (ss.length) vid.currentTime = ss[ss.length - 1] + 0.4; };
+document.addEventListener("keydown", (e) => { if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
+  if (e.code === "Space") { e.preventDefault(); $("play").click(); } if (e.key === "ArrowRight") $("next").click(); if (e.key === "ArrowLeft") $("prev").click(); });
+$("build").onclick = async () => { $("buildout").textContent = "building…"; const r = await (await fetch("/api/build", { method:"POST" })).json();
+  $("buildout").textContent = r.ok ? "built: " + r.out + "\nnow tell Claude: render the captions" : "failed:\n" + r.err; };
+// ---- caption track: each caption is a block; drag its edges to set its in/out (saved in short.json "caption_edits")
+let PPS = 90, drag = null;
+const FR = 1 / 30, edits = () => (S.short.caption_edits = S.short.caption_edits || {});
+function renderTrack() {
+  const box = $("trkin"), END = S.short.end; box.style.width = Math.ceil(END * PPS) + 20 + "px";
+  let h = (S.short.hide || []).map(([a, b]) => `<div class="hz" style="left:${a*PPS}px;width:${(b-a)*PPS}px" title="no captions here"></div>`).join("");
+  for (let x = 0; x <= END; x += 1) h += `<div class="sec" style="left:${x*PPS}px">${x % 5 ? "" : x + "s"}</div>`;
+  h += W.filter(w => w.s < (S.short.drop_from ?? Infinity)).map(w => `<div class="wt" style="left:${w.s*PPS}px">${PPS >= 120 ? w.w.trim() : ""}</div>`).join("");
+  const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  h += CH.map((c, k) => `<div class="cb${c.edited ? " ed" : ""}${c.text_edited ? " tx" : ""}${selKey === c.key ? " sel" : ""}" id="cb${k}" data-k="${k}" style="left:${c.s*PPS}px;width:${Math.max(4,(c.e-c.s)*PPS)}px" title="${c.s.toFixed(2)}–${c.e.toFixed(2)} s${c.edited ? " · timing dragged (automatic " + c.auto.s.toFixed(2) + "–" + c.auto.e.toFixed(2) + ")" : ""}${c.text_edited ? " · text changed (said: " + esc(c.auto_t) + ")" : ""} · double-click to edit"><div class="hl"></div>${esc(c.words.map(w => w.t).join(" "))}<div class="hr"></div></div>`).join("");
+  // removed captions stay on the track as dashed ghosts, so they can be brought back
+  h += ghosts().map((c) => `<div class="cb gone${selKey === c.key ? " sel" : ""}" data-ghost="${c.key}" style="left:${c.s*PPS}px;width:${Math.max(4,(c.e-c.s)*PPS)}px" title="deleted caption · put the playhead on it and press Bring it back">${esc(c.auto_t)}</div>`).join("");
+  box.innerHTML = h + `<div class="ph" id="trkph"></div>`;
+}
+let lastCur = null;
+function trackPlayhead(t, cur) {
+  const ph = $("trkph"); if (!ph) return; ph.style.left = t * PPS + "px";
+  const k = cur ? cur.id.slice(1) : null;
+  if (k !== lastCur) { document.querySelectorAll("#trk .cb.cur").forEach(e => e.classList.remove("cur")); if (k != null && $("cb" + k)) $("cb" + k).classList.add("cur"); lastCur = k; }
+  const tr = $("trk"), x = t * PPS;
+  if (!drag && !vid.paused && (x < tr.scrollLeft + 40 || x > tr.scrollLeft + tr.clientWidth - 80)) tr.scrollLeft = x - 60;
+}
+function snapT(t, k, side) {
+  // snap to word starts/ends within 6 px, else to the frame grid
+  let best = Math.round(t / FR) * FR, bd = 6 / PPS;
+  for (const w of W) for (const v of [w.s, w.e]) if (Math.abs(v - t) < bd) { bd = Math.abs(v - t); best = v; }
+  return +best.toFixed(3);
+}
+// scrubbing: press anywhere on the track (or the bar above the video) and drag; the video follows the mouse.
+// Playback picks up again on release if it was playing.
+let scrub = null, scrubT = null, scrubRaf = 0;
+function scrubTo(t) { scrubT = Math.max(0, Math.min(S.short.end - 0.001, t));
+  if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; if (scrubT != null) vid.currentTime = scrubT; }); }
+function scrubStart(e, el, toT) { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  scrub = { el, toT, play: !vid.paused }; vid.pause(); document.body.classList.add("scrubbing"); scrubTo(toT(e.clientX)); }
+function scrubMove(e) { if (!scrub) return false; scrubTo(scrub.toT(e.clientX));
+  if (scrub.el === $("trk")) { const tr = $("trk"), r = tr.getBoundingClientRect();   // near an edge: the track scrolls along
+    if (e.clientX > r.right - 30) tr.scrollLeft += 12; else if (e.clientX < r.left + 30) tr.scrollLeft -= 12; }
+  return true; }
+function scrubEnd() { if (!scrub) return false; const p = scrub.play; scrub = null; document.body.classList.remove("scrubbing"); if (p) vid.play(); return true; }
+const trkT = (x) => (x - $("trkin").getBoundingClientRect().left) / PPS;
+$("trk").addEventListener("pointerdown", (e) => {
+  const tr = $("trk"); if (e.clientY > tr.getBoundingClientRect().top + tr.clientTop + tr.clientHeight) return;   // the scrollbar
+  const cb = e.target.closest(".cb"), side = !cb ? null : e.target.classList.contains("hl") ? "s" : e.target.classList.contains("hr") ? "e" : null;
+  if (!side) return scrubStart(e, tr, trkT);
+  const k = +cb.dataset.k, c = CH[k];
+  e.preventDefault(); vid.pause(); cb.setPointerCapture(e.pointerId);
+  drag = { k, side, cb, s: c.s, e: c.e, lo: side === "s" ? (k > 0 ? CH[k-1].s + 0.1 : 0) : c.s + 0.1, hi: side === "s" ? c.e - 0.1 : (k + 1 < CH.length ? CH[k+1].e - 0.1 : S.short.end) };
+});
+$("trk").addEventListener("pointermove", (e) => {
+  if (scrubMove(e) || !drag) return; const r = $("trkin").getBoundingClientRect();
+  let t = Math.min(drag.hi, Math.max(drag.lo, snapT((e.clientX - r.left) / PPS)));
+  drag[drag.side] = t; drag.cb.style.left = drag.s * PPS + "px"; drag.cb.style.width = (drag.e - drag.s) * PPS + "px";
+  vid.currentTime = drag.side === "s" ? t + 0.001 : Math.max(drag.s, t - 0.001);
+  const c = CH[drag.k];
+  $("trktip").textContent = `${drag.side === "s" ? "in" : "out"} ${t.toFixed(2)} s  (automatic ${(drag.side === "s" ? c.auto.s : c.auto.e).toFixed(2)})  · "${c.words.map(w => w.t).join(" ")}" ${(drag.e - drag.s).toFixed(2)} s on screen`;
+});
+async function saveEdits() {
+  rebuild(); $("saved").textContent = "saving…";
+  const r = await fetch("/api/edits", { method:"POST", body: JSON.stringify(S.short.caption_edits || {}) });
+  $("saved").textContent = r.ok ? "captions saved · short.json" : "SAVE FAILED";
+}
+$("trk").addEventListener("pointercancel", scrubEnd);
+$("trk").addEventListener("pointerup", () => {
+  if (scrubEnd() || !drag) return; const d = drag; drag = null; const c = CH[d.k]; if (!c || c.key == null) return; const ed = edits(), x = Object.assign({}, ed[c.key]);
+  // a dragged edge also pushes the neighbour it now touches, so the two never overlap
+  if (d.side === "s" && d.k > 0 && d.s < CH[d.k-1].e) { const p = CH[d.k-1]; ed[p.key] = Object.assign({}, ed[p.key], { e: d.s }); }
+  if (d.side === "e" && d.k + 1 < CH.length && d.e > CH[d.k+1].s) { const n = CH[d.k+1]; ed[n.key] = Object.assign({}, ed[n.key], { s: d.e }); }
+  x[d.side] = d[d.side]; ed[c.key] = x; saveEdits();
+});
+// ---- caption text: the box under the track always holds the caption at the playhead; typing saves by itself
+let selKey = null, ceDirty = false, ceT = null, ghostCache = null;
+function ghosts() {
+  if (ghostCache) return ghostCache;
+  const ed = S.short.caption_edits || {}, gone = Object.keys(ed).filter(k => ed[k].t === "");
+  if (!gone.length) return (ghostCache = []);
+  const keep = {}; for (const [k, v] of Object.entries(ed)) { keep[k] = Object.assign({}, v); if (v.t === "") delete keep[k].t; }
+  return (ghostCache = TQCaptions.chunk(W, ST, Object.assign({}, S.short, { caption_edits: keep })).filter(c => gone.includes(c.key)));
+}
+const capByKey = (key) => CH.find(c => c.key === key) || ghosts().find(c => c.key === key);
+const capAtT = (t) => CH.find(c => c.s <= t && t < c.e) || ghosts().find(c => c.s <= t && t < c.e);
+const isGone = (key) => !CH.some(x => x.key === key);
+function bindEditor(key, force, keepText) {   // show one caption (or none) in the box
+  if (!force && key === selKey) return;
+  const c = key != null ? capByKey(key) : null, inp = $("cet");
+  selKey = c ? key : null;
+  if (!c) { inp.value = ""; inp.disabled = true; $("ceinfo").textContent = ""; for (const b of ["cedel", "ceorig", "cetime"]) $(b).disabled = true; $("cedel").textContent = "Delete caption"; }
+  else {
+    const gone = isGone(key);
+    inp.disabled = gone; if (!keepText) inp.value = gone ? c.auto_t : c.words.map(w => w.t).join(" ");
+    $("ceinfo").textContent = `${c.s.toFixed(2)}–${c.e.toFixed(2)} s · said: "${c.auto_t}"${gone ? " · deleted" : ""}${c.text_edited && !gone ? " · text changed" : ""}${c.edited ? " · timing dragged" : ""}`;
+    $("cedel").disabled = false; $("cedel").textContent = gone ? "Bring it back" : "Delete caption";
+    $("ceorig").disabled = gone || !c.text_edited; $("cetime").disabled = !c.edited;
+  }
+  document.querySelectorAll("#trk .cb.sel").forEach(e => e.classList.remove("sel"));
+  if (selKey != null) { const el = document.querySelector(`#trk .cb[data-ghost="${selKey}"]`) || (() => { const k = CH.findIndex(x => x.key === selKey); return k >= 0 ? $("cb" + k) : null; })(); if (el) el.classList.add("sel"); }
+}
+function syncEditor(t) {   // called every frame from draw(): follow the playhead unless you're in the middle of typing
+  if (!S || (ceDirty && document.activeElement === $("cet"))) return;
+  const c = capAtT(t); bindEditor(c ? c.key : null);
+}
+function setEdit(key, fn) {   // change one caption's entry; empty entries are dropped
+  const ed = edits(), x = Object.assign({}, ed[key]); fn(x);
+  if (Object.keys(x).length) ed[key] = x; else delete ed[key];
+  ghostCache = null;
+  // while you're still in the box, leave what you typed alone (the preview shows it in the caption style)
+  return saveEdits().then(() => { $("cesaved").textContent = "saved"; bindEditor(key, true, document.activeElement === $("cet")); });
+}
+function commitText() {   // typed text -> short.json (empty text is never saved by typing; use Delete caption)
+  clearTimeout(ceT); if (!ceDirty || selKey == null) return; ceDirty = false;
+  const key = selKey, c = capByKey(key), v = $("cet").value.trim().replace(/\s+/g, " ");
+  if (!c || v === "") return;
+  const cur = (S.short.caption_edits || {})[key] || {};
+  if ((cur.t == null && v === c.auto_t) || cur.t === v) return;
+  setEdit(key, (x) => { if (v === c.auto_t) delete x.t; else x.t = v; });
+}
+$("cet").addEventListener("input", () => { ceDirty = true; $("cesaved").textContent = "…"; clearTimeout(ceT); ceT = setTimeout(commitText, 500); });
+$("cet").addEventListener("blur", () => { commitText(); if (!$("cet").value.trim()) bindEditor(selKey, true); });
+$("cet").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); commitText(); $("cet").blur(); }
+  if (e.key === "Escape") { clearTimeout(ceT); ceDirty = false; bindEditor(selKey, true); $("cet").blur(); } });
+// scrubbing captures the pointer, so the double-click lands on the track itself: find the caption under the mouse
+const capAt = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest ? el.closest("#trk .cb") : null; };
+$("trk").addEventListener("dblclick", (e) => {   // double-click a caption: jump into it and start typing
+  const cb = capAt(e.clientX, e.clientY) || e.target.closest(".cb"); if (!cb) return;
+  const c = capByKey(cb.dataset.ghost || CH[+cb.dataset.k].key); if (!c) return;
+  vid.pause(); vid.currentTime = Math.min(c.e - 0.01, Math.max(c.s, c.words[c.words.length - 1].s) + 0.3);
+  bindEditor(c.key, true); if (!isGone(c.key)) { $("cet").focus(); $("cet").select(); }
+});
+function deleteCap() { const key = selKey; if (key == null) return; clearTimeout(ceT); ceDirty = false; const gone = isGone(key);
+  setEdit(key, (x) => { if (gone) delete x.t; else x.t = ""; });
+  $("trktip").textContent = gone ? "caption back" : "caption deleted (dashed on the track; Bring it back to undo)"; }
+$("cedel").onclick = deleteCap;
+document.addEventListener("keydown", (e) => {
+  if ((e.key === "Delete" || e.key === "Backspace") && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.target.isContentEditable && selKey != null && !isGone(selKey)) { e.preventDefault(); deleteCap(); } });
+$("ceorig").onclick = () => selKey != null && setEdit(selKey, (x) => { delete x.t; });
+$("cetime").onclick = () => selKey != null && setEdit(selKey, (x) => { delete x.s; delete x.e; });
+$("trkreset").onclick = () => {
+  const n = Object.values(S.short.caption_edits || {}).filter(v => v.s != null || v.e != null).length; if (!n) { $("trktip").textContent = "no dragged captions"; return; }
+  const b = $("trkreset");
+  if (b.dataset.arm !== "1") { b.dataset.arm = "1"; b.textContent = `Reset ${n} caption${n > 1 ? "s" : ""}?`; b.classList.add("on"); setTimeout(() => { b.dataset.arm = ""; b.textContent = "Reset timing"; b.classList.remove("on"); }, 3000); return; }
+  b.dataset.arm = ""; b.textContent = "Reset timing"; b.classList.remove("on"); const ed = edits(); for (const k of Object.keys(ed)) { delete ed[k].s; delete ed[k].e; if (!Object.keys(ed[k]).length) delete ed[k]; }
+  $("trktip").textContent = "all captions back to automatic timing (text changes kept)"; saveEdits();
+};
+// zoom keeps the time under the anchor (the cursor, or the middle for the buttons) in place
+const zoom = (f, ax) => { const tr = $("trk"), a = ax != null ? ax : tr.clientWidth / 2, at = (tr.scrollLeft + a) / PPS;
+  const np = Math.min(600, Math.max(12, PPS * f)); if (np === PPS) return; PPS = np; renderTrack(); lastCur = null; tr.scrollLeft = at * PPS - a; draw(true); };
+// wheel: scroll along the timeline; Ctrl/Cmd + wheel or a trackpad pinch: zoom at the cursor (like Screen Studio)
+$("trk").addEventListener("wheel", (e) => {
+  e.preventDefault(); const tr = $("trk");
+  if (e.ctrlKey || e.metaKey) { zoom(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)), e.clientX - tr.getBoundingClientRect().left); return; }
+  const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 30 : 1);
+  tr.scrollLeft += d;
+}, { passive: false });
+// track height: drag the grip under it (remembered in this browser), double-click = default
+(() => {
+  const g = $("trkgrip"), set = (h) => { if (h == null) { document.documentElement.style.removeProperty("--trkH"); localStorage.removeItem("tqcap_trkh"); return; }
+    h = Math.round(Math.max(56, Math.min(320, h))); document.documentElement.style.setProperty("--trkH", h + "px"); localStorage.setItem("tqcap_trkh", h); };
+  let y0 = 0, h0 = 0;
+  g.addEventListener("pointerdown", (e) => { e.preventDefault(); try { g.setPointerCapture(e.pointerId); } catch (_) {} y0 = e.clientY; h0 = $("trk").getBoundingClientRect().height; g.classList.add("on"); document.body.classList.add("vresizing"); });
+  g.addEventListener("pointermove", (e) => { if (g.classList.contains("on")) set(h0 + e.clientY - y0); });
+  const end = () => { g.classList.remove("on"); document.body.classList.remove("vresizing"); };
+  g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end); g.addEventListener("dblclick", () => set(null));
+  const v = +localStorage.getItem("tqcap_trkh"); if (v) set(v);
+})();
+$("zin").onclick = () => zoom(1.5); $("zout").onclick = () => zoom(1 / 1.5);
+function hidebar() {
+  const b = $("hidebar"); b.innerHTML = (S.short.hide || []).map(([a, c]) => `<div class="h" style="left:${100*a/S.short.end}%;width:${100*(c-a)/S.short.end}%"></div>`).join("") + `<div class="ph"></div>`;
+  const hbT = (x) => { const r = b.getBoundingClientRect(); return S.short.end * (x - r.left) / r.width; };
+  b.onpointerdown = (e) => scrubStart(e, b, hbT); b.onpointermove = scrubMove; b.onpointerup = scrubEnd; b.onpointercancel = scrubEnd;
+}
+
+// ---- font picker: favourites, recommended (bundled with HyperFrames), search through every Google Fonts family
+let GF = null; const previewed = new Set();
+const SAMPLE = "the economy is";
+function previewFont(fam) {
+  if (previewed.has(fam) || FONTS.includes(fam)) return; previewed.add(fam);
+  const l = document.createElement("link"); l.rel = "stylesheet";
+  l.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(fam).replace(/%20/g, "+")}&text=${encodeURIComponent(fam + SAMPLE)}`;
+  document.head.appendChild(l);
+}
+function closestWeight(ws, w) { return ws && ws.length ? ws.reduce((a, b) => Math.abs(b - w) < Math.abs(a - w) ? b : a) : w; }
+async function useGoogle(fam) {
+  $("saved").textContent = "fetching " + fam + "…";
+  const info = GF && GF.find(x => x.family === fam);
+  ST.weight = closestWeight(info && info.weights, ST.weight);
+  const r = await (await fetch(`/api/gfont?family=${encodeURIComponent(fam)}&weight=${ST.weight}`, { method: "POST" })).json();
+  if (!r.ok) { $("saved").textContent = "font failed: " + r.error; return; }
+  const ff = new FontFace(fam, `url(/fonts/google/${encodeURIComponent(r.name.slice(7))})`, { weight: String(ST.weight) });
+  await ff.load(); document.fonts.add(ff);
+  ST.font = fam; ST.font_file = r.name; ST.font_source = "google"; changed(); renderForm();
+}
+function pick(fam, src) {
+  closePicker();
+  if (src === "google") return useGoogle(fam);
+  const up = fontsUp.find(x => x.name === fam);
+  ST.font = fam; ST.font_file = up ? up.file : null; ST.font_source = up ? "upload" : "bundled"; changed(); renderForm();
+}
+function toggleFav(fam) {
+  const f = ST.font_favorites = ST.font_favorites || [];
+  const i = f.indexOf(fam); if (i >= 0) f.splice(i, 1); else f.push(fam);
+  changed(); listFonts();
+}
+function item(fam, sub, src) {
+  const fav = (ST.font_favorites || []).includes(fam);
+  if (src === "google") previewFont(fam);
+  return `<div class="it ${fam === ST.font ? "cur" : ""}" data-f="${fam}" data-src="${src}"><div class="nm"><b style="font-family:'${fam}', Inter">${SAMPLE}</b><i>${fam}${sub ? " · " + sub : ""}</i></div><span class="star ${fav ? "on" : ""}" title="${fav ? "Remove from" : "Add to"} favourites">★</span></div>`;
+}
+function srcOf(fam) { return FONTS.includes(fam) ? "bundled" : fontsUp.some(x => x.name === fam) ? "upload" : "google"; }
+function listFonts() {
+  const q = $("fq").value.trim().toLowerCase(), cat = $("fcat").value, L = $("flist"); let h = "";
+  const match = (fam) => !q || fam.toLowerCase().includes(q);
+  const favs = (ST.font_favorites || []).filter(match);
+  if (favs.length) h += `<div class="grp">Favourites</div>` + favs.map(f => item(f, "", srcOf(f))).join("");
+  const rec = FONTS.concat(fontsUp.map(x => x.name)).filter(match).filter(f => !(ST.font_favorites || []).includes(f));
+  if (rec.length && !cat) h += `<div class="grp">Recommended · renders offline</div>` + rec.map(f => item(f, fontsUp.some(x => x.name === f) ? "uploaded" : "", srcOf(f))).join("");
+  if (!GF) h += `<div class="msg">Loading the Google Fonts list…</div>`;
+  else {
+    const res = GF.filter(x => match(x.family) && (!cat || x.category === cat) && !FONTS.includes(x.family) && !(ST.font_favorites || []).includes(x.family)).slice(0, q ? 80 : 40);
+    h += `<div class="grp">${q ? "Google Fonts matching “" + q + "”" : "Popular on Google Fonts"}</div>` + (res.length ? res.map(x => item(x.family, x.category + " · " + x.weights.length + " weights", "google")).join("") : `<div class="msg">No match.</div>`);
+  }
+  L.innerHTML = h;
+  L.querySelectorAll(".it").forEach(el => {
+    el.onclick = (e) => { if (e.target.classList.contains("star")) { e.stopPropagation(); toggleFav(el.dataset.f); } else pick(el.dataset.f, el.dataset.src); };
+  });
+}
+async function openPicker(anchor) {
+  const p = $("picker"), r = anchor.getBoundingClientRect();
+  p.style.left = Math.min(r.left, innerWidth - 430) + "px"; p.style.top = Math.min(r.bottom + 6, innerHeight - 300) + "px"; p.style.display = "flex";
+  $("fq").value = ""; listFonts(); $("fq").focus();
+  if (!GF) { try { const r2 = await fetch("/api/fontlist"); GF = r2.ok ? await r2.json() : []; } catch (e) { GF = []; } listFonts(); }
+}
+function closePicker() { $("picker").style.display = "none"; }
+$("fq").oninput = listFonts; $("fcat").onchange = listFonts;
+document.addEventListener("click", (e) => { if (!$("picker").contains(e.target)) closePicker(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePicker(); });
+
+// ---- presets and reset (palette, rules, examples and favourite fonts are the show's, they stay)
+const KEEP = ["palette", "rules", "examples", "font_favorites"];
+let undoST = null;
+function applyLook(src) {
+  undoST = JSON.parse(JSON.stringify(ST)); $("undo").style.display = "";
+  const next = TQCaptions.withDefaults(src); for (const k of KEEP) next[k] = ST[k];
+  ST = next;
+  if (ST.font_source === "google" && ST.font_file) useGoogle(ST.font); else { changed(); renderForm(); }
+}
+async function loadPresets() {
+  const list = await (await fetch("/api/presets")).json();
+  $("presets").innerHTML = `<option value="">Presets…</option>` + list.map(n => `<option>${n}</option>`).join("");
+}
+$("presets").onchange = async (e) => { const n = e.target.value; if (!n) return;
+  applyLook(await (await fetch("/presets/" + encodeURIComponent(n))).json()); $("saved").textContent = "loaded preset " + n; e.target.value = ""; };
+// no confirm()/prompt(): the built-in browser cancels page dialogs, so everything is inline
+const look = () => Object.fromEntries(Object.entries(ST).filter(([k]) => !KEEP.includes(k)));
+const closeSave = () => { $("savebox").style.display = "none"; $("savepre").style.display = ""; $("prereplace").style.display = "none"; };
+$("savepre").onclick = () => { $("savepre").style.display = "none"; $("savebox").style.display = "inline-flex"; $("prename").value = ""; $("prename").focus(); };
+$("precancel").onclick = closeSave;
+async function savePreset(over) {
+  const n = $("prename").value.trim(); if (!n) return;
+  const r = await fetch(`/api/preset?name=${encodeURIComponent(n)}${over ? "&overwrite=1" : ""}`, { method: "POST", body: JSON.stringify(look()) });
+  const j = await r.json();
+  if (r.status === 409) { $("saved").textContent = j.error === "protected" ? "Base can't be replaced, pick another name" : `"${n}" exists: Replace it, or type another name`; if (j.error !== "protected") $("prereplace").style.display = ""; return; }
+  $("saved").textContent = j.ok ? "saved preset " + n : "preset not saved: " + (j.error || ""); if (j.ok) closeSave(); loadPresets();
+}
+$("presave").onclick = () => savePreset(false); $("prereplace").onclick = () => savePreset(true);
+$("prename").onkeydown = (e) => { if (e.key === "Enter") savePreset(false); if (e.key === "Escape") closeSave(); };
+let BASE = null;
+async function getBase() { if (!BASE) { const r = await fetch("/presets/Base"); BASE = r.ok ? await r.json() : {}; } return BASE; }
+$("reset").onclick = async () => { applyLook(await getBase()); $("saved").textContent = "reset to Base · Undo to go back"; };
+$("undo").onclick = () => { if (!undoST) return; ST = undoST; undoST = null; $("undo").style.display = "none"; changed(); renderForm(); };
+function renderArrows() {   // show/hide the per-field ↺ without rebuilding inputs under the cursor
+  for (const [id, list] of [["g_text", TEXT], ["g_motion", MOTION]]) {
+    const g = $(id); list.forEach((f, i) => { const el = g.children[i]; if (!el || f.t === "font") return;
+      const bv = TQCaptions.withDefaults(BASE)[f.k], diff = JSON.stringify(ST[f.k]) !== JSON.stringify(bv);
+      const lab = el.querySelector("label"); let rs = lab.querySelector(".rs");
+      if (diff && !rs) { rs = document.createElement("a"); rs.className = "rs"; rs.textContent = "↺"; rs.title = "Back to Base (" + bv + ")";
+        rs.onclick = () => { ST[f.k] = bv; changed(); renderForm(); }; lab.appendChild(document.createTextNode(" ")); lab.appendChild(rs); }
+      if (!diff && rs) rs.remove(); });
+  }
+}
+document.addEventListener("pointerup", () => setTimeout(renderArrows, 50));
+(async function init() {
+  S = await (await fetch("/api/state")).json(); W = S.words;
+  ST = TQCaptions.withDefaults(S.style);
+  for (const f of S.fonts || []) { try { await loadUpFont(f); } catch (e) {} }
+  if (ST.font_source === "google" && ST.font_file) { try { const ff = new FontFace(ST.font, `url(/fonts/google/${encodeURIComponent(ST.font_file.slice(7))})`, { weight: String(ST.weight) }); await ff.load(); document.fonts.add(ff); } catch (e) {} }
+  $("title").textContent = S.short.title || ""; $("saved").textContent = "style: " + S.short.style_file;
+  await getBase(); renderForm(); hidebar(); fit(); rebuild(); loadPresets();
+  vid.addEventListener("loadedmetadata", fit);
+})();
+</script>
+</body>
+</html>

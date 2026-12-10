@@ -1,7 +1,8 @@
 import wave, numpy as np, json, re, os
 HOP=0.01
-def load_db(n):
-    w=wave.open(n+".wav"); x=np.frombuffer(w.readframes(w.getnframes()),np.int16).astype(np.float32)
+def load_db(n):   # level per 10 ms of <n>.wav (cached by audio.level)
+    import audio; return audio.level(n+".wav","vad",db_of)
+def db_of(x):   # level per 10 ms (16 kHz samples on the int16 scale, as float32)
     h=160; k=len(x)//h; r=np.sqrt((x[:k*h].reshape(k,h)**2).mean(1))+1e-3; return 20*np.log10(r/32768)
 def runs(v):
     d=np.diff(np.concatenate([[0],v.astype(np.int8),[0]])); return list(zip(np.where(d==1)[0],np.where(d==-1)[0]))

@@ -59,6 +59,8 @@
   .lsmap i { position:absolute; top:3px; width:3px; height:14px; border-radius:1px; background:#555; margin-left:-1px; }
   .lsmap i.d-cut { background:var(--cut); } .lsmap i.d-keep { background:var(--keep); } .lsmap i.d-mute { background:var(--mute); } .lsmap i.cov { background:#3a3d44; height:6px; top:7px; }
   .lsmap i.on { outline:2px solid #fff; z-index:2; height:18px; top:1px; }
+  .lsmap i.seen:not(.on) { opacity:.35; } .lsmap i.new { box-shadow:0 -3px 0 #fff; }
+  .badge.v-new { background:#2b4a7a; color:#cfe0ff; } .badge.v-seen { background:#33363d; color:#9aa0aa; }
   .lsbox { background:var(--panel); border:1px solid var(--line); border-left:6px solid var(--line); border-radius:8px; padding:12px 14px; position:relative; }
   .lsbox.d-cut { border-left-color:var(--cut); } .lsbox.d-keep { border-left-color:var(--keep); } .lsbox.d-mute { border-left-color:var(--mute); }
   .lsbox .ctx { font-size:17px; margin:8px 0; line-height:1.6; } .lsbox .what { font-size:15px; }
@@ -183,10 +185,17 @@ function pauseAll() {
 }
 const edges = (it) => [it.a2 ?? it.a, it.b2 ?? it.b];
 const isEdited = (it) => it.a2 != null;
+// Listen tab: an automatic (EDL) cut is the whole stretch the edit takes out there (the cut plus the pause trimmed around
+// it, it.hole), not only the filler inside it. Asking about the filler alone inside a stretch that goes anyway made no
+// sense and N brought back only the filler (the editor, EP10). Edges set by hand still win.
+const origSpot = (it) => it.group === "edl" && it.hole ? [it.hole[0], it.hole[1]] : [it.a, it.b];
+const spot = (it) => isEdited(it) ? [it.a2, it.b2] : origSpot(it);
 const isCut = (it) => it.decision === "cut";
 const isMute = (it) => it.decision === "mute";
-const FADES = [[2, "2f (default)"], [4, "4f"], [6, "6f"], [10, "10f"], [0, "none"]];
-const fadeOf = (it) => it.fade ?? 2;
+// default fade on a join = the Settings tab's "Fade length" (show.json premiere.audio_fade.frames), live as the slider moves
+const fadeDef = () => { const v = ST && ST.groups.flatMap(g => g.items).find(i => i.id === "premiere.audio_fade.frames"); return v ? +v.value : 2; };
+const FADES = () => [[fadeDef(), `${fadeDef()}f (default)`], ...[2, 4, 6, 10].filter(v => v !== fadeDef()).map(v => [v, v + "f"]), [0, "none"]];
+const fadeOf = (it) => it.fade ?? fadeDef();
 // preview URL params for a group: every active cut / mute in it
 function grpParams(grp) {
   const cuts = grp.filter(isCut).map(it => edges(it).join(",")).join(";");
@@ -371,25 +380,45 @@ function setEdges(it, a, b) {
 }
 // equal-power curves for crossfades
 const CURVE_N = 64, C_IN = new Float32Array(CURVE_N), C_OUT = new Float32Array(CURVE_N);
-for (let i = 0; i < CURVE_N; i++) { const x = i / (CURVE_N - 1); C_IN[i] = Math.sin(x * Math.PI / 2); C_OUT[i] = Math.cos(x * Math.PI / 2); }
+// the crossfade curve = the Settings tab's "Custom Fade curve" (same model as its picture: gain = u^p, p = 2^(shape/50));
+// Constant Power until the settings are loaded
+function setCurve(shape) {
+  const p = shape == null ? null : Math.pow(2, shape / 50);
+  for (let i = 0; i < CURVE_N; i++) { const x = i / (CURVE_N - 1);
+    C_IN[i] = p == null ? Math.sin(x * Math.PI / 2) : Math.pow(x, p); C_OUT[i] = p == null ? Math.cos(x * Math.PI / 2) : Math.pow(1 - x, p); }
+}
+setCurve(null);
 // pieces: [s0, s1, fadeInSeconds] source spans played back to back; each join crossfades over the next piece's fade
 // (centred: the outgoing piece runs f/2 past its end, the incoming starts f/2 early). mutes: [{a,b,spk}]
 function playPieces(W, pieces, mutes) {
   PL.stop(); player.pause(); if (AC.state === "suspended") AC.resume();
   let t = AC.currentTime + 0.03; const map = [];
   pieces = pieces.map(([s0, s1, f], k) => [s0, s1, k ? Math.max(0.004, f) : 0]);
+  // a piece of 1-2 frames between two cuts got a fade in AND a fade out longer than itself: the two gain curves
+  // overlapped, Web Audio threw and the playhead never appeared (the editor, EP10: 11 stops). Each fade is at most 45% of
+  // the pieces on both sides of its join.
+  pieces = pieces.map(([s0, s1, f], k) => [s0, s1, k ? Math.min(f, 0.45 * (s1 - s0), 0.45 * (pieces[k - 1][1] - pieces[k - 1][0])) : 0]);
   pieces.forEach(([s0, s1, fin], k) => {
     const fout = k < pieces.length - 1 ? pieces[k + 1][2] : 0;
     const p0 = Math.max(W.a, s0 - fin / 2), p1 = Math.min(W.b, s1 + fout / 2), d = p1 - p0; if (d <= 0.02) return;
     for (const spk of SPK()) {
-      const src = AC.createBufferSource(); src.buffer = W.buf[spk]; const g = AC.createGain(); src.connect(g).connect(AC.destination);
-      g.gain.setValueAtTime(1, t);
-      if (fin) g.gain.setValueCurveAtTime(C_IN, t, fin);
-      if (fout) g.gain.setValueCurveAtTime(C_OUT, t + d - fout, fout);
-      for (const m of mutes) if (m.spk === spk && m.b > p0 && m.a < p1) {
-        const x = t + Math.max(0.006, m.a - p0), y = t + Math.min(d - 0.006, m.b - p0);
-        g.gain.setValueAtTime(1, x - 0.005); g.gain.linearRampToValueAtTime(0, x); g.gain.setValueAtTime(0, y); g.gain.linearRampToValueAtTime(1, y + 0.005);
-      }
+      // fades and mutes on two separate gains: Web Audio throws when a mute ramp falls inside a fade curve on the same
+      // AudioParam (EP10: a mute ending where the next cut's fade starts), which killed playback half set up and left
+      // PL.map unset, so no playhead after Y (the editor, EP09 + EP10)
+      const src = AC.createBufferSource(); src.buffer = W.buf[spk]; const g = AC.createGain(), gm = AC.createGain();
+      src.connect(g).connect(gm).connect(AC.destination);
+      try {   // never let one bad automation kill the whole playback (and with it the playhead)
+        g.gain.setValueAtTime(1, t);
+        if (fin) g.gain.setValueCurveAtTime(C_IN, t, fin);
+        if (fout) g.gain.setValueCurveAtTime(C_OUT, t + d - fout, fout);
+      } catch (e) { console.warn("fade skipped", e); }
+      try {
+        gm.gain.setValueAtTime(1, t);
+        for (const m of mutes) if (m.spk === spk && m.b > p0 && m.a < p1) {
+          const x = t + Math.max(0.006, m.a - p0), y = t + Math.min(d - 0.006, m.b - p0); if (y <= x) continue;
+          gm.gain.setValueAtTime(1, x - 0.005); gm.gain.linearRampToValueAtTime(0, x); gm.gain.setValueAtTime(0, y); gm.gain.linearRampToValueAtTime(1, y + 0.005);
+        }
+      } catch (e) { console.warn("mute skipped", e); }
       src.start(t, p0 - W.a, d); PL.nodes.push(src);
     }
     map.push([t, p0, d]); t += d - fout;
@@ -406,7 +435,7 @@ function mountEditor(grp, row) {
     <div class="ebar"><span class="who"></span><span>cut <span class="edge" data-e="a"></span> → <span class="edge" data-e="b"></span></span>
       <span class="grp"><button class="btn" data-n="a-" title="Shift+←">◀</button>start<button class="btn" data-n="a+" title="Shift+→">▶</button></span>
       <span class="grp"><button class="btn" data-n="b-" title="←">◀</button>end<button class="btn" data-n="b+" title="→">▶</button></span>
-      <span class="grp">fade <select data-fade>${FADES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></span>
+      <span class="grp">fade <select data-fade>${FADES().map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></span>
       <span class="grp"><button class="btn primary" data-x="join" title="Space">▶ join</button><button class="btn" data-x="loop" title="L">⟳ loop join</button></span>
       <span class="grp"><button class="btn" data-x="edit">▶ edited ±2.5 s</button><button class="btn" data-x="orig">▶ original ±2.5 s</button><button class="btn" data-x="stop">■</button></span>
       <span class="grp"><button class="btn" data-z="in" title="+">＋</button><button class="btn" data-z="out" title="-">－</button><button class="btn" data-z="fit">fit</button></span>
@@ -610,7 +639,7 @@ function mountEditor(grp, row) {
   const zoom = (k) => { const m = (V[0] + V[1]) / 2, half = Math.min(MAX_SPAN, Math.max(MIN_SPAN, (V[1] - V[0]) * k)) / 2; V = want(m - half, m + half); req(); };
   const pan = (k) => { const d = (V[1] - V[0]) * k; V = want(V[0] + d, V[1] + d); req(); };
   box.querySelectorAll("[data-n]").forEach(bt => bt.onclick = () => nudge(bt.dataset.n[0], bt.dataset.n[1] === "+" ? 1 : -1));
-  fsel.onchange = () => { const it = A(), v = +fsel.value; if (v === 2) delete it.fade; else it.fade = v; setDirty(true); fillRow(row); edgesChanged(); };
+  fsel.onchange = () => { const it = A(), v = +fsel.value; if (v === fadeDef()) delete it.fade; else it.fade = v; setDirty(true); fillRow(row); edgesChanged(); };
   box.querySelectorAll("[data-add]").forEach(bt => bt.onclick = () => setArm(bt.dataset.add));
   box.querySelector('[data-z="in"]').onclick = () => zoom(0.6);
   box.querySelector('[data-z="out"]').onclick = () => zoom(1 / 0.6);
@@ -716,12 +745,24 @@ async function save() {
     decisions[it.id] = it.decision; if (isEdited(it)) edits[it.id] = [it.a2, it.b2]; if (it.fade != null) fades[it.id] = it.fade;
   });
   const r = await fetch("/save", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decisions, edits, fades, user_cuts, seen: D.items.filter(x => x.seen).map(x => x.id), chapters: D.chapters, shorts: D.shorts, cold_open: D.cold_open }) }).then(r => r.json());
-  D.saved_at = r.saved_at;
+    body: JSON.stringify({ base_rev: D.rev || 0, decisions, edits, fades, user_cuts, seen: D.items.filter(x => x.seen).map(x => x.id), chapters: D.chapters, shorts: D.shorts, cold_open: D.cold_open }) }).then(r => r.json());
+  if (r.conflict) { staleNotice(r, true); return; }   // saved from another browser since this page loaded: never overwrite it
+  D.saved_at = r.saved_at; D.rev = r.rev;
   if (ver !== v0) { saveTm = setTimeout(autosave, 400); return; }   // changed while saving: save again
   dirty = false;
   $("#status").textContent = `saved ${r.saved_at} · ${r.changed_from_default} changed from default · ${r.edited} edited · ${r.user_cuts} your cuts` + (r.config_changed.length ? ` · config: ${r.config_changed.join(", ")}` : "");
 }
+
+// ---------------------------------------------------------------- the panel open in two browsers (this machine + the other)
+// A page that is behind the saved review may not save over it: it says so and offers a reload (its unsaved change is lost).
+function staleNotice(r, refused) {
+  let b = document.getElementById("stale");
+  if (!b) { b = document.createElement("div"); b.id = "stale";
+    b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:999;padding:10px 16px;background:#b3261e;color:#fff;font:600 14px system-ui;cursor:pointer;text-align:center";
+    b.onclick = () => location.reload(); document.body.appendChild(b); }
+  b.textContent = (refused ? "Not saved: " : "") + `the review was changed in another browser (saved ${r.saved_at}). Click to reload` + (refused ? " and redo your last change." : ".");
+}
+setInterval(() => { if (!D) return; fetch("/rev").then(r => r.json()).then(r => { if ((r.rev || 0) !== (D.rev || 0) && !dirty) staleNotice(r, false); }).catch(() => {}); }, 5000);
 
 // ---------------------------------------------------------------- YouTube tab: chapter lines from the Premiere markers
 let ytText = null, ytBusy = false;
@@ -917,34 +958,45 @@ const IV = {
   clip(A, s, e) { return A.map(([a, b]) => [Math.max(a, s), Math.min(b, e)]).filter(([a, b]) => b > a); },
   len(A) { return A.reduce((n, [a, b]) => n + b - a, 0); },
 };
+// what the sound under an item is (tq/sound_events.py: AudioSet classes on each mic, mouth clicks)
+function soundOf(it) {
+  const s = it.sound; if (!s) return "";
+  const parts = ["laugh", "speech", "cough", "gasp", "breath", "mouth", "click"].filter(k => s[k] != null).map(k => `${k} ${Math.round(100 * s[k])}%`);
+  if (s.clicks) parts.push(`${s.clicks} mouth click${s.clicks > 1 ? "s" : ""}`);
+  return `<span class="badge v-seen" title="what the model hears on ${esc(it.spk)}'s mic here (AudioSet: ${esc(s.top)})">sounds like: ${esc(s.kind || s.top)}${parts.length ? " · " + parts.join(", ") : ""}</span>`;
+}
 const LS = {
-  cur: null, W: null, all: false, autoplay: true, autonext: false, raf: 0, win: null, orig: false, decidedNow: false,
+  cur: null, W: null, arm: null, sel: null, lastUser: null, all: false, autoplay: true, autonext: false, raf: 0, win: null, orig: false, decidedNow: false,
   isStop(it) {
     if (it.group === "user" || it.kind === "review") return false;   // your own cuts (drawn here, or applied from a saved review)
     if (this.all) return true;
-    if (it.learned === "quiet") return false;   // learned from earlier reviews: you never change these (show.json "review")
+    if (it.learned === "quiet" || it.number || it.sound_content) return false;   // sound_content: a laugh / untranscribed speech, kept   // number: it would only cut a spoken number (kept, review.py)   // learned from earlier reviews: you never change these (show.json "review")
     return it.look || ((it.group === "det" || it.group === "mute") && it.risk !== "high");
   },
-  cutSpans(except) { return IV.union(D.items.filter(x => x !== except && isCut(x)).map(edges)); },
+  cutSpans(except) { return IV.union(D.items.filter(x => x !== except && isCut(x)).map(spot)); },
   covered(it) {
     if (isCut(it) || isMute(it)) return false;
-    const [a, b] = edges(it), c = IV.len(IV.clip(this.cutSpans(it), a, b));
+    const [a, b] = spot(it), c = IV.len(IV.clip(this.cutSpans(it), a, b));
     return c >= 0.8 * (b - a);
   },
-  stops() { return D.items.filter(it => this.isStop(it)).sort((p, q) => edges(p)[0] - edges(q)[0]); },
+  stops() { return D.items.filter(it => this.isStop(it)).sort((p, q) => spot(p)[0] - spot(q)[0]); },
   // the program around a spot: kept audio (the EDL's, plus any EDL cut you undid) minus every active cut.
   // override = [item, decision]: hear the spot as if that item were decided otherwise (O = without this cut)
   program(override) {
     const dec = it => override && it === override[0] ? override[1] : it.decision;
-    const base = IV.union(D.kept.concat(D.items.filter(x => x.group === "edl").map(x => [x.a, x.b])));
+    // an EDL cut's gap in D.kept is frame-snapped (EP10: kept ends 239.967, the item starts 240.03): give an undone EDL
+    // item the whole gap edge it sits on, or a 1-3 frame sliver stays cut inside a kept word (the editor, EP10 stop 1)
+    const gaps = D.kept.slice(1).map((k, i) => [D.kept[i][1], k[0]]);
+    const snapEdl = ([a, b]) => { for (const [g0, g1] of gaps) if (g0 < b && g1 > a) { if (Math.abs(g0 - a) < 0.12) a = Math.min(a, g0); if (Math.abs(g1 - b) < 0.12) b = Math.max(b, g1); } return [a, b]; };
+    const base = IV.union(D.kept.concat(D.items.filter(x => x.group === "edl").map(x => snapEdl(origSpot(x)))));
     const cutItems = D.items.filter(x => dec(x) === "cut");
-    const prog = IV.sub(base, IV.union(cutItems.map(edges)));
-    const mutes = D.items.filter(x => dec(x) === "mute").map(x => ({ a: edges(x)[0], b: edges(x)[1], spk: x.spk }));
-    const fadeAt = t => { const c = cutItems.find(x => Math.abs(edges(x)[1] - t) < 0.02); return (c ? fadeOf(c) : 2) / FR; };
+    const prog = IV.sub(base, IV.union(cutItems.map(spot)));
+    const mutes = D.items.filter(x => dec(x) === "mute").map(x => ({ a: spot(x)[0], b: spot(x)[1], spk: x.spk }));
+    const fadeAt = t => { const c = cutItems.find(x => Math.abs(spot(x)[1] - t) < 0.02); return (c ? fadeOf(c) : fadeDef()) / FR; };
     return { prog, mutes, fadeAt };
   },
   window(it, P) {   // source range holding ~3 s of the edit before the spot and ~2.5 s after it
-    const [a, b] = edges(it); let s = a, e = b;
+    const [a, b] = spot(it); let s = a, e = b;
     while (s > 0 && a - s < 40 && IV.len(IV.clip(P.prog, s, a)) < 3) s -= 0.25;
     while (e - b < 40 && IV.len(IV.clip(P.prog, b, e)) < 2.5) e += 0.25;
     return [Math.max(0, s), e];
@@ -961,7 +1013,7 @@ const LS = {
     const P = this.program(orig ? [it, "keep"] : null), [s, e] = this.window(it, P);
     const W = await this.load(s, e); if (it !== this.cur) return null;
     const pieces = IV.clip(P.prog, s, e).map(([x, y], k) => [x, y, k ? P.fadeAt(x) : 0]);
-    this.win = [s, e, pieces]; this.draw();
+    this.win = [s, e, pieces, P.mutes]; this.draw();
     return { W, pieces, P };
   },
   async play(orig) {
@@ -978,10 +1030,28 @@ const LS = {
   go(dir) {
     const S = this.stops(); if (!S.length) return;
     let i = this.cur ? S.indexOf(this.cur) : -1;
-    if (i < 0 && this.cur) { const j = S.findIndex(x => edges(x)[0] > edges(this.cur)[0]); i = (j < 0 ? S.length : j) - (dir > 0 ? 1 : 0); }
+    if (i < 0 && this.cur) { const j = S.findIndex(x => spot(x)[0] > spot(this.cur)[0]); i = (j < 0 ? S.length : j) - (dir > 0 ? 1 : 0); }
     for (let k = i + dir; k >= 0 && k < S.length; k += dir) if (!this.covered(S[k])) return this.select(S[k]);
   },
-  select(it) { pauseAll(); this.decidedNow = false; this.cur = it; if (it && !it.seen) { it.seen = true; setDirty(true); } this.render(); if (this.autoplay) this.play(); else this.prep(); },
+  select(it) { pauseAll(); this.decidedNow = false; this.cur = it; if (it && !it.seen) { it.seen = true; it.fresh = true; setDirty(true); } this.savePos(); this.render(); if (this.autoplay) this.play(); else this.prep(); },
+  // where you were: saved on every move (server: review.json listen_at, so the other machine picks up there too; and this
+  // browser), and the Listen tab opens there after a reload or an update (the editor, EP11: every update sent the editor back to stop 1)
+  savePos() {
+    const it = this.cur; if (!it) return; const p = { id: it.id, t: spot(it)[0] }; D.listen_at = p;
+    try { localStorage.setItem("tq-listen-" + D.episode, JSON.stringify(p)); } catch (e) {}
+    clearTimeout(this.posTm); this.posTm = setTimeout(() => fetch("/pos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {}), 300);
+  },
+  resume() {   // the stop you were on, else the stop nearest that time, else the first one you have not heard
+    const S = this.stops().filter(x => !this.covered(x)); if (!S.length) return null;
+    let p = D.listen_at; try { p = p || JSON.parse(localStorage.getItem("tq-listen-" + D.episode) || "null"); } catch (e) {}
+    if (p) { const it = S.find(x => x.id === p.id) || D.items.find(x => x.id === p.id && this.isStop(x)); if (it) return it;
+      return S.reduce((b, x) => Math.abs(spot(x)[0] - p.t) < Math.abs(spot(b)[0] - p.t) ? x : b); }
+    return S.find(x => !x.seen) || S[0];
+  },
+  nextNew() {   // the next stop you have not heard yet (wraps round to the start)
+    const S = this.stops().filter(x => !this.covered(x) && !x.seen); if (!S.length) return;
+    const t = this.cur ? spot(this.cur)[0] : -1; this.select(S.find(x => spot(x)[0] > t) || S[0]);
+  },
   decide(d) {
     const it = this.cur; if (!it) return;
     it.decision = d === "yes" ? options(it)[0] : "keep"; setDirty(true);
@@ -993,11 +1063,16 @@ const LS = {
     if ((e.shiftKey || e.altKey) && (k === "arrowleft" || k === "arrowright")) { this.nudge(e.shiftKey ? 0 : 1, k === "arrowright" ? 1 : -1); return true; }
     if (e.altKey) return false;
     if (k === "backspace") { this.resetEdges(); return true; }
+    if (k === "c") { this.setArm("cut"); return true; }
+    if (k === "m") { this.setArm("mute"); return true; }
+    if (k === "escape" && this.arm) { this.arm = null; this.sel = null; this.render(); return true; }
+    if (k === "delete" && this.lastUser) { this.delUser(); return true; }
     if (k === "y") this.decide("yes");
     else if (k === "n") this.decide("no");
     else if (k === "arrowright" || k === "j") this.go(1);
     else if (k === "arrowleft" || k === "k") this.go(-1);
     else if (k === " ") { if (anyPlaying()) { pauseAll(); this.draw(); } else this.play(); }
+    else if (k === "u") this.nextNew();
     else if (k === "r") this.play();
     else if (k === "o") this.play(true);
     else return false;
@@ -1014,9 +1089,9 @@ const LS = {
         <div class="lsmap" id="lsMap" title="every stop in the episode: click one to jump there"></div>
         <div class="lsbox" id="lsBox"></div>
         <div class="lswrap" title="drag the edges of the outlined spot to move them; click elsewhere to play from there; drag the bottom-right corner to make this taller"><canvas id="lsWave"></canvas></div>
-        <div class="help"><kbd>Y</kbd> cut it (mute, for a mute) &nbsp; <kbd>N</kbd> keep it &nbsp; (both replay the spot as it will sound) &nbsp;·&nbsp; <kbd>→</kbd>/<kbd>J</kbd> next &nbsp; <kbd>←</kbd>/<kbd>K</kbd> previous &nbsp; <kbd>Space</kbd> play / pause &nbsp; <kbd>R</kbd> replay &nbsp; <kbd>O</kbd> hear it without this cut &nbsp; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame &nbsp; <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> end ±1 frame &nbsp; <kbd>Backspace</kbd> original edges &nbsp; (every change saves itself)<br>
+        <div class="help"><kbd>Y</kbd> cut it (mute, for a mute) &nbsp; <kbd>N</kbd> keep it &nbsp; (both replay the spot as it will sound) &nbsp;·&nbsp; <kbd>→</kbd>/<kbd>J</kbd> next &nbsp; <kbd>←</kbd>/<kbd>K</kbd> previous &nbsp; <kbd>Space</kbd> play / pause &nbsp; <kbd>U</kbd> next stop not heard yet &nbsp; <kbd>R</kbd> replay &nbsp; <kbd>O</kbd> hear it without this cut &nbsp; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> start ±1 frame &nbsp; <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> end ±1 frame &nbsp; <kbd>Backspace</kbd> original edges &nbsp; (every change saves itself; a reload or an update opens on the stop you were on; dimmed marks on the bar = heard)<br>
         On the waveform: drag an edge of the outlined spot to move it (snaps to frames, replays when you let go); click anywhere else to play from there; drag the bottom-right corner to make it taller.<br>
-        The player is the edit: about 3 s before the spot to 2.5 s after it, with every cut decided so far taken out (with its fade) and every mute silenced. Your own cut / mute sections: the Cuts tab (<kbd>E</kbd> on the row).</div>`;
+        The player is the edit: about 3 s before the spot to 2.5 s after it, with every cut decided so far taken out (with its fade) and every mute silenced. Your own sections: <kbd>C</kbd> / <kbd>M</kbd> (or ＋ cut / ＋ mute), then drag on the waveform; <kbd>Shift</kbd>+drag draws a cut directly; <kbd>Del</kbd> removes the one you drew last; all of them are in the Cuts tab too.</div>`;
       this.bindWave();
       $("#lsAll").onchange = e => { this.all = e.target.checked; this.render(); };
       $("#lsAuto").onchange = e => { this.autoplay = e.target.checked; };
@@ -1024,24 +1099,26 @@ const LS = {
       $("#lsMap").onclick = e => { const t = e.target.closest("[data-i]"); if (t) this.select(D.items[+t.dataset.i]); };
     }
     if (this.cur && !D.items.includes(this.cur)) this.cur = null;
-    if (!this.cur) { const S = this.stops().filter(x => !this.covered(x)); this.cur = S[0] || null; }
+    if (!this.cur) { this.cur = this.resume(); if (this.cur) { this.cur.fresh = !this.cur.seen; if (!this.cur.seen) { this.cur.seen = true; setDirty(true); } } }
     this.render(); this.prep();
   },
   render() {
     const S = this.stops(), it = this.cur, end = Math.max(...D.kept.map(x => x[1]));
     const open = S.filter(x => !this.covered(x)), cov = S.length - open.length, done = S.filter(x => x.decision !== x.default).length;
+    const heard = open.filter(x => x.seen).length, left = open.length - heard;
     const auto = D.items.filter(x => !this.isStop(x) && x.group !== "user" && x.decision !== "keep");
     const n = g => auto.filter(x => x.group === g).length;
-    $("#lsSum").innerHTML = `<b>${open.length} stops</b> where I'm not sure${cov ? ` (and ${cov} more that other cuts already took out: skipped)` : ""} · you changed ${done} of them · ` +
+    $("#lsSum").innerHTML = `<b>${open.length} stops</b> where I'm not sure${cov ? ` (and ${cov} more that other cuts already took out: skipped)` : ""} · you changed ${done} of them · <b>heard ${heard}, ${left} not heard yet</b>${left ? ` <button class="btn" id="lsNew" title="U: the next stop you have not heard">→ next not heard (U)</button>` : ""} · ` +
       `in without asking: ${n("edl")} cuts in the edit, ${n("det")} confident candidates, ${n("mute")} mutes (all in the Cuts tab, undo there)`;
-    $("#lsMap").innerHTML = S.map(x => `<i data-i="${D.items.indexOf(x)}" class="${this.covered(x) ? "cov" : "d-" + x.decision}${x === it ? " on" : ""}" style="left:${(100 * edges(x)[0] / end).toFixed(3)}%" title="${x.tl != null ? fmt(x.tl) : fmt(x.a)} ${esc(x.kind)}"></i>`).join("");
+    const nb = $("#lsNew"); if (nb) nb.onclick = () => this.nextNew();
+    $("#lsMap").innerHTML = S.map(x => `<i data-i="${D.items.indexOf(x)}" class="${this.covered(x) ? "cov" : "d-" + x.decision}${x === it ? " on" : ""}${this.covered(x) ? "" : x.seen ? " seen" : " new"}" style="left:${(100 * spot(x)[0] / end).toFixed(3)}%" title="${x.tl != null ? fmt(x.tl) : fmt(x.a)} ${esc(x.kind)}"></i>`).join("");
     const box = $("#lsBox");
     if (!it) { box.className = "lsbox"; box.innerHTML = `<div class="what">Nothing left to decide here.</div>`; this.draw(); return; }
     const i = open.indexOf(it) + 1;
     box.className = "lsbox d-" + it.decision;
     box.innerHTML = `<div class="meta"><span class="t">${it.tl != null ? fmt(it.tl) : "–"}</span> on the timeline &nbsp;·&nbsp; stop ${i || "–"} of ${open.length} &nbsp;·&nbsp;
         ${GROUP[it.group]}: ${esc(it.kind)} <span class="badge r-${it.risk}">${it.risk}</span> ${esc(it.spk)}
-        ${it.decision !== it.default ? `<span class="badge v-edited">changed</span>` : ""}${it.learned === "flip" ? ` <span class="badge" title="you reversed this kind almost every time in earlier episodes (tq/learn_review.py)">learned: default flipped</span>` : ""}</div>
+        ${soundOf(it)} ${it.fresh ? `<span class="badge v-new">first time</span>` : `<span class="badge v-seen">heard before</span>`} ${it.decision !== it.default ? `<span class="badge v-edited">changed</span>` : ""}${it.learned === "flip" ? ` <span class="badge" title="you reversed this kind almost every time in earlier episodes (tq/learn_review.py)">learned: default flipped</span>` : ""}</div>
       <div class="lsdec">${it.decision === "keep" ? "KEEP" : it.decision.toUpperCase()}</div>
       <div class="what">${whatOf(it)}</div><div class="ctx">${ctxOf([it])}</div>
       ${it.note ? `<div class="note">${esc(it.note)}</div>` : ""}${failOf(it)}<div>${it.group === "edl" ? badgeOf(it) : ""}${renderOf(it)}</div>
@@ -1049,18 +1126,44 @@ const LS = {
         <button class="btn cut${isCut(it) || isMute(it) ? " on" : ""}" data-a="yes">Y ${options(it)[0]}</button>
         <button class="btn keepb${it.decision === "keep" ? " on" : ""}" data-a="no">N keep</button>
         <button class="btn" data-a="replay">R replay</button><button class="btn" data-a="orig">O without this cut</button>
-        <button class="btn" data-a="next">next →</button></div>`;
-    box.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ prev: () => this.go(-1), next: () => this.go(1), yes: () => this.decide("yes"), no: () => this.decide("no"), replay: () => this.play(), orig: () => this.play(true) })[b.dataset.a]());
+        <button class="btn" data-a="next">next →</button>
+        <span style="flex:1"></span>
+        <button class="btn${this.arm === "cut" ? " on" : ""}" data-a="addcut" title="C, or Shift+drag on the waveform: draw a cut of your own">＋ cut</button>
+        <button class="btn${this.arm === "mute" ? " on" : ""}" data-a="addmute" title="M: draw a mute (silences the louder mic there)">＋ mute</button>
+        ${this.lastUser && D.items.includes(this.lastUser) ? `<button class="btn" data-a="deluser" title="Del: remove the section you drew last">✕ last drawn</button>` : ""}</div>
+      ${this.arm ? `<div class="note">Drag on the waveform to draw the ${this.arm} (Esc cancels).</div>` : ""}`;
+    box.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ prev: () => this.go(-1), next: () => this.go(1), yes: () => this.decide("yes"), no: () => this.decide("no"), replay: () => this.play(), orig: () => this.play(true), addcut: () => this.setArm("cut"), addmute: () => this.setArm("mute"), deluser: () => this.delUser() })[b.dataset.a]());
     this.draw();
   },
+  // your own cut / mute sections, drawn right here (they were only in the Cuts tab's row editor: the editor, EP09 + EP10)
+  setArm(k) { this.arm = this.arm === k ? null : k; this.render(); },
+  loudest(a, b) {   // the speaker whose mic is louder over [a, b] in the loaded window
+    const W = this.W; if (!W) return SPK()[0];
+    const e = spk => { const d = W.buf[spk].getChannelData(0), sr = W.buf[spk].sampleRate, i = Math.max(0, Math.floor((a - W.a) * sr)), j = Math.min(d.length, Math.floor((b - W.a) * sr));
+      let x = 0; for (let k = i; k < j; k += 4) x += d[k] * d[k]; return x; };
+    return SPK().reduce((best, k) => e(k) > e(best) ? k : best);
+  },
+  addUser(p, q, kind) {
+    const a = snap(Math.min(p, q)), b = snap(Math.max(p, q)); if (b - a < 2 / FR - 1e-6) return;
+    const spk = this.loudest(a, b);
+    const u = { id: `user:${kind}|${spk}|${a.toFixed(2)}|${b.toFixed(2)}`, group: "user", kind, spk, a, b, anchor: this.cur ? gid([this.cur]) : undefined, look: true, note: "", risk: "-", default: kind,
+      decision: kind, verify: "unchecked", verify_reason: "", verify_words: [], ctx: [] };
+    if (!u.anchor) delete u.anchor;
+    D.items.push(u); D.items.sort((x, y) => x.a - y.a); this.lastUser = u; this.arm = null; setDirty(true);
+    if (typeof recheck === "function") recheck(u);
+    if (typeof renderCuts === "function") try { renderCuts(); } catch (e) {}
+    this.render(); this.play();
+  },
+  delUser() { const u = this.lastUser; if (!u) return; const i = D.items.indexOf(u); if (i >= 0) D.items.splice(i, 1); this.lastUser = null; setDirty(true);
+    if (typeof renderCuts === "function") try { renderCuts(); } catch (e) {} this.render(); this.play(); },
   setEdges(a, b) {   // moves the spot's edges (snapped to frames); back on the original edges = not edited
     const it = this.cur; if (!it) return;
-    const [a0, b0] = edges(it);   // only the edge that moves snaps to a frame; the other one stays exactly where it was
+    const [a0, b0] = spot(it);   // only the edge that moves snaps to a frame; the other one stays exactly where it was
     if (Math.abs(a - a0) > 1e-6) a = snap(a); if (Math.abs(b - b0) > 1e-6) b = snap(b); if (b - a < 1 / FR - 1e-6) return;
-    if (Math.abs(a - it.a) < 0.5 / FR && Math.abs(b - it.b) < 0.5 / FR) { delete it.a2; delete it.b2; } else { it.a2 = a; it.b2 = b; }
+    const [oa, ob] = origSpot(it); if (Math.abs(a - oa) < 0.5 / FR && Math.abs(b - ob) < 0.5 / FR) { delete it.a2; delete it.b2; } else { it.a2 = a; it.b2 = b; }
   },
   nudge(which, dir) {   // which 0 = start, 1 = end; one frame
-    if (!this.cur) return; const [a, b] = edges(this.cur);
+    if (!this.cur) return; const [a, b] = spot(this.cur);
     this.setEdges(a + (which ? 0 : dir / FR), b + (which ? dir / FR : 0)); setDirty(true); this.render(); this.play();
   },
   resetEdges() { const it = this.cur; if (!it || !isEdited(it)) return; delete it.a2; delete it.b2; setDirty(true); this.render(); this.play(); },
@@ -1072,24 +1175,39 @@ const LS = {
   bindWave() {
     const cv = $("#lsWave");
     const T = ev => { const r = cv.getBoundingClientRect(), [s, e] = this.win; return s + (ev.clientX - r.left) / r.width * (e - s); };
-    const near = ev => {   // 0 = start edge, 1 = end edge, null = neither (within 8 px)
+    // the edge under the mouse (within 8 px): of the spot, or of one of your own sections in the window (the editor, EP10:
+    // the handles of drawn cuts must drag too). -> {it, e: 0 start / 1 end} or null
+    const near = ev => {
       if (!this.win || !this.cur) return null;
-      const r = cv.getBoundingClientRect(), [s, e] = this.win, [a, b] = edges(this.cur);
-      const px = t => r.left + (t - s) / (e - s) * r.width, da = Math.abs(ev.clientX - px(a)), db = Math.abs(ev.clientX - px(b));
-      return Math.min(da, db) > 8 ? null : (da < db ? 0 : db < da ? 1 : (ev.clientX < px(a) ? 0 : 1));
+      const r = cv.getBoundingClientRect(), [s, e] = this.win, px = t => r.left + (t - s) / (e - s) * r.width;
+      const cands = [this.cur, ...D.items.filter(x => x.group === "user" && x.decision !== "keep" && spot(x)[1] > s && spot(x)[0] < e)];
+      let best = null;
+      for (const it of cands) { const [a, b] = spot(it); [[0, a], [1, b]].forEach(([k, t]) => { const dd = Math.abs(ev.clientX - px(t));
+        if (dd <= 8 && (!best || dd < best.d || (dd === best.d && it.group === "user"))) best = { it, e: k, d: dd }; }); }
+      return best;
     };
-    cv.onmousemove = ev => { if (this.drag == null) cv.style.cursor = near(ev) != null ? "ew-resize" : "pointer"; };
+    cv.onmousemove = ev => { if (this.drag == null) cv.style.cursor = near(ev) ? "ew-resize" : (this.arm || ev.shiftKey ? "crosshair" : "pointer"); };
     cv.onmousedown = ev => {
       if (!this.win || !this.cur || !this.W) return; ev.preventDefault();
       const w = near(ev);
-      if (w == null) return this.playFrom(T(ev));
-      pauseAll(); this.drag = w;
+      if (!w && (this.arm || ev.shiftKey)) {   // draw a cut / mute of your own
+        const kind = this.arm || "cut", t0 = T(ev); pauseAll(); this.sel = [t0, t0, kind];
+        const mv = e2 => { this.sel[1] = T(e2); this.draw(); };
+        const up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
+          const [p, q, k] = this.sel; this.sel = null; this.draw(); this.addUser(p, q, k); };
+        window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up); return;
+      }
+      if (!w) return this.playFrom(T(ev));
+      pauseAll(); this.drag = w.e; const tgt = w.it;
       const mv = e2 => {
-        const [a, b] = edges(this.cur), [s, e] = this.win, t = Math.min(e, Math.max(s, T(e2)));
-        if (this.drag === 0) this.setEdges(Math.min(t, b - 1 / FR), b); else this.setEdges(a, Math.max(t, a + 1 / FR));
+        const [a, b] = spot(tgt), [s, e] = this.win, t = Math.min(e, Math.max(s, T(e2)));
+        if (tgt === this.cur) { if (this.drag === 0) this.setEdges(Math.min(t, b - 1 / FR), b); else this.setEdges(a, Math.max(t, a + 1 / FR)); }
+        else if (this.drag === 0) tgt.a = snap(Math.min(t, b - 1 / FR)); else tgt.b = snap(Math.max(t, a + 1 / FR));
         this.draw();
       };
-      const up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); this.drag = null; setDirty(true); this.render(); this.play(); };
+      const up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); this.drag = null; setDirty(true);
+        if (tgt !== this.cur) { if (typeof recheck === "function") recheck(tgt); if (typeof renderCuts === "function") try { renderCuts(); } catch (e) {} }
+        this.render(); this.play(); };
       window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
     };
     new ResizeObserver(() => this.draw()).observe(cv);
@@ -1114,20 +1232,34 @@ const LS = {
           const y = Math.min(1, Math.sqrt(m) * 1.1) * (lane / 2 - 3 * dpr); if (y > 0.5) g.fillRect(x, mid - y, 1, 2 * y);
         }
       });
+      // a mic muted here (a mute ticked on that speaker) plays silent: hatch its lane so the picture matches the sound
+      // (the editor, EP11 38:52: the lane showed a laugh that the player never played)
+      (this.win[3] || []).forEach(m => { const k = ids.indexOf(m.spk); if (k < 0 || m.b < s || m.a > e) return;
+        const x0 = X(Math.max(s, m.a)), x1 = X(Math.min(e, m.b));
+        g.fillStyle = "rgba(10,10,12,.72)"; g.fillRect(x0, lane * k, x1 - x0, lane);
+        g.strokeStyle = "rgba(245,165,36,.55)"; g.lineWidth = dpr; g.beginPath();
+        for (let x = x0 - lane; x < x1; x += 8 * dpr) { g.moveTo(Math.max(x0, x), lane * k + (Math.max(x0, x) - x)); g.lineTo(Math.min(x1, x + lane), lane * k + (Math.min(x1, x + lane) - x)); }
+        g.stroke(); g.fillStyle = "#f5a524"; g.font = `${11 * dpr}px system-ui`; g.fillText("muted", x0 + 4 * dpr, lane * k + lane - 6 * dpr); });
       g.fillStyle = "#8b9099"; g.font = `${11 * dpr}px system-ui`;
       ids.forEach((spk, k) => g.fillText((D.speakers.find(x => x.id === spk) || {}).name || spk, w - 70 * dpr, lane * k + 16 * dpr));
     }
-    const it = this.cur, [a, b] = edges(it), col = isCut(it) ? "#e5484d" : isMute(it) ? "#f5a524" : "#30a46c";
+    const it = this.cur, [a, b] = spot(it), col = isCut(it) ? "#e5484d" : isMute(it) ? "#f5a524" : "#30a46c";
     g.fillStyle = isCut(it) ? "rgba(229,72,77,.22)" : isMute(it) ? "rgba(245,165,36,.18)" : "rgba(48,164,108,.12)"; g.fillRect(X(a), 0, X(b) - X(a), h);
     g.strokeStyle = col; g.lineWidth = 2 * dpr; g.strokeRect(X(a), dpr, Math.max(2, X(b) - X(a)), h - 2 * dpr);
     g.fillStyle = col; [a, b].forEach(t => g.fillRect(X(t) - 3 * dpr, h / 2 - 16 * dpr, 6 * dpr, 32 * dpr));   // drag handles
     if (isEdited(it)) {   // the original edges, dashed
       g.strokeStyle = "rgba(255,255,255,.4)"; g.setLineDash([4 * dpr, 4 * dpr]); g.lineWidth = dpr;
-      [it.a, it.b].forEach(t => { g.beginPath(); g.moveTo(X(t), 0); g.lineTo(X(t), h); g.stroke(); }); g.setLineDash([]);
+      origSpot(it).forEach(t => { g.beginPath(); g.moveTo(X(t), 0); g.lineTo(X(t), h); g.stroke(); }); g.setLineDash([]);
     }
     g.fillStyle = "#c9ccd3"; g.font = `${12 * dpr}px system-ui`;
     g.fillText((this.orig ? "playing WITHOUT this cut" : "playing the edit") + `   ·   spot ${Math.round((b - a) * FR)} frames` +
       (isEdited(it) ? "   ·   edges moved (dashed = where they were; Backspace puts them back)" : "   ·   drag its edges to move them"), 8 * dpr, 16 * dpr);
+    D.items.filter(x => x.group === "user" && x.decision !== "keep").forEach(u => { const [ua, ub] = spot(u); if (ub < s || ua > e) return;
+      g.strokeStyle = u.decision === "mute" ? "#f5a524" : "#e5484d"; g.setLineDash([6 * dpr, 3 * dpr]); g.lineWidth = 2 * dpr;
+      g.strokeRect(X(ua), dpr, Math.max(2, X(ub) - X(ua)), h - 2 * dpr); g.setLineDash([]);
+      g.fillStyle = g.strokeStyle; g.font = `${11 * dpr}px system-ui`; g.fillText("yours", X(ua) + 4 * dpr, h - 8 * dpr);
+      [ua, ub].forEach(t => g.fillRect(X(t) - 3 * dpr, h / 2 - 16 * dpr, 6 * dpr, 32 * dpr)); });   // drag handles
+    if (this.sel) { const [p, q, k] = this.sel; g.fillStyle = k === "mute" ? "rgba(245,165,36,.3)" : "rgba(229,72,77,.35)"; g.fillRect(X(Math.min(p, q)), 0, Math.abs(X(q) - X(p)), h); }
     const ph = PL.owner === "listen" ? PL.head() : null;
     if (ph != null) { g.fillStyle = "#fff"; g.fillRect(X(ph), 0, 2 * dpr, h); }
   },
@@ -1147,11 +1279,49 @@ function sliderRow(o, get, set, saved) {
     `<button class="rst" title="back to the saved value">↺</button>`;
   const ins = row.querySelectorAll("input");
   const show = () => { const v = get(); ins.forEach(i => i.value = v ?? (isColor ? "#000000" : o.min)); row.classList.toggle("mod", JSON.stringify(v) !== JSON.stringify(saved())); };
-  ins.forEach(i => i.oninput = () => { set(isColor ? i.value : Number(i.value)); ins.forEach(x => { if (x !== i) x.value = i.value; }); row.classList.toggle("mod", JSON.stringify(get()) !== JSON.stringify(saved())); settingsStatus(); });
-  row.querySelector(".rst").onclick = () => { set(saved()); show(); settingsStatus(); };
-  show(); return row;
+  ins.forEach(i => i.oninput = () => { set(isColor ? i.value : Number(i.value)); ins.forEach(x => { if (x !== i) x.value = i.value; }); row.classList.toggle("mod", JSON.stringify(get()) !== JSON.stringify(saved())); settingsChanged(); });
+  row.querySelector(".rst").onclick = () => { set(saved()); show(); settingsChanged(); };
+  SROWS.push(show); show(); return row;
 }
-function settingsStatus() { const d = settingsDirty(); $("#setSave").classList.toggle("primary", d); $("#setState").textContent = d ? "unsaved changes" : "saved"; }
+function settingsStatus() { const d = settingsDirty(); $("#setSave").classList.toggle("primary", d); $("#setState").textContent = d ? "saving..." : "saved"; }
+// Every change saves itself (0.6 s after the last move). A Pacing value also rebuilds the cut list (without the review applied,
+// so the rows stay the same; your decisions carry over) and the Listen tab plays the new pacing when it is done.
+// Fade length / curve need no rebuild: the players use them at once.
+const SROWS = []; let setTm = null, repacePending = false, JOBRUN = false;
+const PACING = ["cut.merge_gap", "cut.tail", "cut.head", "cut.min_pause_cut", "cut.min_cut"];
+function settingsChanged() {
+  settingsStatus(); applyFadeSettings();
+  clearTimeout(setTm); setTm = setTimeout(autosaveSettings, 600);
+}
+function applyFadeSettings() {
+  if (!ST) return; const v = id => (ST.groups.flatMap(g => g.items).find(i => i.id === id) || {}).value;
+  setCurve(v("premiere.audio_fade.shape") ?? 0);
+}
+async function autosaveSettings() {
+  if (!settingsDirty()) return;
+  const r = await saveSettings(true); if (!r) return;
+  if (r.changed.some(c => PACING.includes(c))) startRepace();
+}
+async function startRepace() {
+  if (JOBRUN) { repacePending = true; return; }
+  if (dirty) await save();   // the rebuild reads the saved review
+  const r = await fetch("/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job: "repace", target: ST.target }) }).then(r => r.json());
+  if (!r.ok) { $("#setState").textContent = "could not rebuild: " + r.error; return; }
+  JOBRUN = true; $("#status").textContent = "pacing changed: rebuilding the cut list..."; pollJob();
+}
+// the cut list was rebuilt: take the new rows without reloading the page (the Listen tab stays on the same spot)
+async function reloadData() {
+  if (dirty) await save();
+  const d = await fetch("/data").then(r => r.json());
+  const at = LS.cur ? edges(LS.cur)[0] : null, curId = LS.cur && LS.cur.id;
+  D.items = d.items; D.kept = d.kept; D.rev = d.rev; D.saved_at = d.saved_at;
+  renderAll();
+  if (LS.cur) {
+    LS.cur = D.items.find(x => x.id === curId) || LS.stops().find(x => edges(x)[1] > at - 0.05) || null;
+    if (!$("#listen").hidden) LS.show();
+  }
+  $("#status").textContent = `cut list rebuilt with the new pacing: ${D.items.filter(x => x.group === "edl").length} cuts in the edit`;
+}
 function addActs(card, list) {
   if (!list.length) return; const d = document.createElement("div"); d.className = "acts";
   list.forEach(([job, label, warn]) => { const b = document.createElement("button"); b.className = "btn"; b.textContent = label; b.dataset.job = job; b.onclick = () => runJob(job, label, warn); d.appendChild(b); });
@@ -1208,10 +1378,10 @@ function fadePreview(card, items) {
   new ResizeObserver(draw).observe(cv);   // also draws when the tab is first shown
 }
 function renderSettings() {
-  const el = $("#settings"); el.innerHTML = ""; const saved = JSON.parse(ST0);
+  const el = $("#settings"); el.innerHTML = ""; SROWS.length = 0; const S0 = () => JSON.parse(ST0);
   const top = document.createElement("div"); top.className = "card"; top.style.marginBottom = "12px";
   top.innerHTML = `<div class="help">Show-wide values are saved to the show profile and apply to every episode. The look (key, crop) is saved for this episode only.
-    Nothing changes in Premiere until you press one of the Apply buttons.</div>
+    Nothing changes in Premiere until you press one of the Apply buttons. Every change saves itself; a Pacing change also rebuilds the cut list so the Listen tab plays it, and the fade length and curve play in the Listen tab straight away.</div>
     <div class="acts"><button class="btn" id="setSave">Save settings</button><span class="help" id="setState"></span></div>`;
   el.appendChild(top);
   const grid = document.createElement("div"); grid.className = "sgrid"; el.appendChild(grid);
@@ -1223,13 +1393,13 @@ function renderSettings() {
     "Levels": [["levels", "Normalize the target", CLOSES]] };
   ST.groups.forEach(g => {
     const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<h3>${esc(g.title)}<small>show-wide</small></h3>`;
-    g.items.forEach(it => c.appendChild(sliderRow(it, () => it.value, v => it.value = v, () => saved[0][it.id])));
+    g.items.forEach(it => c.appendChild(sliderRow(it, () => it.value, v => it.value = v, () => S0()[0][it.id])));
     if (g.title === "Dialogue fades") fadePreview(c, g.items);
     addActs(c, actions[g.title] || []); grid.appendChild(c);
   });
   ST.speakers.forEach(sp => {
     const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<h3>Look: ${esc(sp.name)}<small>this episode · ${esc(sp.clip || "no source clip named")}</small></h3>`;
-    ST.look_fields.forEach(f => c.appendChild(sliderRow(f, () => sp.values[f.id], v => { if (v == null) delete sp.values[f.id]; else sp.values[f.id] = v; }, () => (saved[1][sp.id] || {})[f.id])));
+    ST.look_fields.forEach(f => c.appendChild(sliderRow(f, () => sp.values[f.id], v => { if (v == null) delete sp.values[f.id]; else sp.values[f.id] = v; }, () => (S0()[1][sp.id] || {})[f.id])));
     addActs(c, [["look", "Apply look in Premiere", ""]]);
     const h = document.createElement("div"); h.className = "help"; h.textContent = "Sets these values on the source clip, live: every sequence that uses the clip follows."; c.appendChild(h);
     grid.appendChild(c);
@@ -1239,19 +1409,22 @@ function renderSettings() {
     <input type="text" id="setTarget"><div class="help">The episode sequence is "${esc(ST.sequence)}". The panel never writes to it: it works on a copy.</div>
     <h3 style="margin-top:14px">Last job</h3><div class="joblog" id="joblog">nothing has run yet</div>`;
   el.appendChild(tc);
-  $("#setTarget").value = ST.target || ""; $("#setTarget").oninput = e => { ST.target = e.target.value; settingsStatus(); };
+  $("#setTarget").value = ST.target || ""; $("#setTarget").oninput = e => { ST.target = e.target.value; settingsChanged(); };
   $("#setSave").onclick = saveSettings; settingsStatus(); showJob(ST.job);
 }
 async function loadSettings(force) {
   if (ST && !force) return;
-  ST = await fetch("/settings").then(r => r.json()); ST0 = JSON.stringify([settingsValues(), settingsLook(), ST.target]); renderSettings();
+  ST = await fetch("/settings").then(r => r.json()); ST0 = JSON.stringify([settingsValues(), settingsLook(), ST.target]); renderSettings(); applyFadeSettings();
   if (ST.job && ST.job.running) pollJob();
 }
-async function saveSettings() {
+async function saveSettings(quiet) {
+  const sent = JSON.stringify([settingsValues(), settingsLook(), ST.target]);
   const r = await fetch("/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: settingsValues(), look: settingsLook(), target: ST.target }) }).then(r => r.json());
-  if (!r.ok) { alert(r.error || "could not save"); return false; }
-  ST0 = JSON.stringify([settingsValues(), settingsLook(), ST.target]); renderSettings();
-  $("#setState").textContent = r.changed.length ? `saved: ${r.changed.join(", ")}` : "saved (nothing changed)"; return true;
+  if (!r.ok) { if (quiet) $("#setState").textContent = "NOT saved: " + (r.error || "error"); else alert(r.error || "could not save"); return false; }
+  ST0 = sent; SROWS.forEach(f => f());   // rows show saved again, without redrawing the sliders under the mouse
+  if (settingsDirty()) { clearTimeout(setTm); setTm = setTimeout(autosaveSettings, 300); }   // moved again while saving
+  else $("#setState").textContent = r.changed.length ? `saved: ${r.changed.join(", ")}` : "saved";
+  $("#setSave").classList.toggle("primary", settingsDirty()); return r;
 }
 async function runJob(job, label, warn) {
   if (dirty && job === "rebuild" && !confirm("You have unsaved review decisions. Rebuild uses the last SAVED review. Continue?")) return;
@@ -1273,11 +1446,14 @@ function pollJob() {
   jobTimer = setInterval(async () => {
     let j; try { j = await fetch("/job").then(r => r.json()); } catch (e) { return; }
     showJob(j);
-    if (!j.running) { clearInterval(jobTimer); if (j.name === "rebuild" && !j.error) $("#status").textContent = "cut list rebuilt: reload the page to see the new cuts"; }
+    JOBRUN = j.running;
+    if (!j.running) { clearInterval(jobTimer);
+      if ((j.name === "rebuild" || j.name === "repace") && !j.error) reloadData();
+      if (repacePending) { repacePending = false; startRepace(); } }
   }, 700);
 }
 window.addEventListener("beforeunload", e => { if (dirty || settingsDirty()) { e.preventDefault(); e.returnValue = ""; } });
-fetch("/data").then(r => r.json()).then(d => { D = d; D0 = JSON.parse(JSON.stringify({ chapters: d.chapters, shorts: d.shorts, cold_open: d.cold_open })); $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); openHash(); });
+fetch("/data").then(r => r.json()).then(d => { D = d; D0 = JSON.parse(JSON.stringify({ chapters: d.chapters, shorts: d.shorts, cold_open: d.cold_open })); $("#title").textContent = `${d.episode} review`; document.title = `${d.episode} review`; setDirty(false); renderAll(); openHash(); loadSettings().catch(() => {}); });
 </script>
 </body>
 </html>

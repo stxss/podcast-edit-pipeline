@@ -1,15 +1,18 @@
 # Review panel: the editor approves / undoes risky cuts, picks detector candidates, edits cold open / chapters / shorts.
-# Usage: python tq/review.py episodes/EPxx.json [--port 8790]   -> open http://127.0.0.1:8790
+# Usage: python tq/review.py EPxx [--port N]   -> open http://127.0.0.1:88xx (8800 + episode number: EP08 -> 8808)
 # Reads  <work>/edl.json (cuts the EDL applied), <work>/detections.json (tq/detect.py candidates), the config.
 # Writes <work>/review.json (cut/mute decisions, edited edges a2/b2, user_cuts = your own cut/mute sections; build_edl.py
 # applies them on the next run)
 #        and chapters / shorts / cold_open back into the episode config (it is in git).
-# Only listens on 127.0.0.1.
+# Listens on 127.0.0.1, plus local.json "panel_listen" (e.g. ["tailscale"]) to be opened from the other machine.
 # Extra panels: local.json "panels": {"<name>": {"module": "<path to a .py>", "title": "<tab label>"}} serves another
 # local tool on this same port under /<name>/ and adds its tab. The module has mount(context) -> a
 # BaseHTTPRequestHandler subclass (context: episode, config, work, media_root); it sees paths without the /<name> prefix.
-import json, os, sys, io, wave, argparse, threading, subprocess, importlib.util, shutil
+import json, os, re, sys, io, wave, argparse, threading, subprocess, importlib.util, shutil
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try: import sound_events as SE   # what each sound is (laugh, cough, breath, click...), when the episode has sound_events.npz
+except Exception: SE = None
 from urllib.parse import urlparse, parse_qs
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -17,17 +20,11 @@ import verbatim as VB
 import tqconfig
 import truth as TR
 import settings as ST
+from audio import load_pcm
 
 FPS = 30; SR = 16000; HSR = 48000; PAD = 2.5   # SR: analysis copies; HSR: what you listen to
 RISKY = {"manual": "high", "restart": "high", "repeat": "medium", "um(acoustic)": "medium", "filler": "low"}
 
-def load_pcm(path, shift_s=0.0):
-    w = wave.open(path); assert w.getframerate() == SR and w.getnchannels() == 1, path
-    x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
-    n = int(round(shift_s * SR))
-    if n > 0: x = np.concatenate([np.zeros(n, np.float32), x])
-    elif n < 0: x = x[-n:]
-    return x
 
 def hq_track(W, raw, spk):
     """48 kHz mono 16-bit copy of the raw recording (the 16 kHz <speaker>.wav copies are for analysis only).
@@ -42,7 +39,7 @@ def hq_track(W, raw, spk):
     off = os.path.getsize(p) - 2 * n          # the data chunk is the last chunk in ffmpeg's wav
     return np.memmap(p, np.int16, "r", off, (n,))
 
-def cut_id(kind, spk, a, b): return f"{kind}|{spk}|{a:.2f}|{b:.2f}"
+cut_id = TR.cut_id
 
 class Episode:
     def __init__(self, cfg_path):
@@ -146,7 +143,20 @@ class Episode:
             # needs a look: anything a human should hear. Automatic cuts that pass both checks, confident candidates that
             # pass, and low-confidence candidates/mutes (left out by default) do not.
             r = it["render"]
-            it["look"] = bool(
+            # a detector candidate the check fails only because it would cut a spoken number: the aligner cannot hear
+            # numbers ("2026", "50", "98 %"), so the number looked like a pause. Kept, and never asked (the editor, EP11:
+            # "numbers are spoken language, no need to think it over")
+            hit = it["verify_reason"].split(":", 1)[1] if it["group"] == "det" and it["verify"] == "fail" and ":" in it["verify_reason"] else ""
+            words = [w for w in re.split(r"[\s,.;?!]+", hit) if w]
+            if words and all(re.fullmatch(r"[$€£]?[\d.,]+(%|k|m|bn)?|%|-", w, re.I) for w in words) and any(ch.isdigit() for ch in hit):
+                it["default"] = "keep"; it["number"] = True
+            # what the sound is (tq/sound_events.py, via detect.py's note): a laugh / untranscribed speech is kept, not asked
+            if it["group"] in ("det", "mute") and str(it.get("note", "")).startswith("[sounds: "):
+                it["sound_content"] = it["note"][9:].split()[0]; it["default"] = "keep"
+            if SE and it["group"] != "user":
+                sc = SE.label(self.W, it["spk"] if it["spk"] in self.S else self.S[0], it["a"], it["b"])
+                if sc and sc.get("exact"): it["sound"] = {"kind": SE.kind_of(sc), "top": sc["top"], **{k: sc[k] for k in ("laugh", "speech", "gasp", "cough", "breath", "mouth", "click") if sc[k] >= 0.15}, "clicks": sc["clicks"]}
+            it["look"] = not it.get("number") and not it.get("sound_content") and bool(
                 it["kind"] == "manual" or it["group"] == "user"
                 or (it["group"] == "edl" and (it["verify"] != "pass" or (r and r["status"] == "flag")))
                 or (it["group"] in ("det", "mute") and it["risk"] == "medium"))
@@ -162,8 +172,32 @@ class Episode:
             if it["id"] in seen: it["seen"] = True
         for u in self.R.get("user_cuts", []):
             items.append(self.user_item(u))
+        # a pacing change rebuilds the EDL (Settings tab), which moves the edges of the pause trims around a cut, so the
+        # cut gets a new id: it takes the saved decision of the same kind / speaker it mostly overlaps
+        byk = {}
+        for iid, d in (self.R.get("decisions") or {}).items():
+            p = iid.split("|")
+            if len(p) == 4 and iid.startswith("edl:"):
+                try: byk.setdefault((p[0], p[1]), []).append((float(p[2]), float(p[3]), d))
+                except ValueError: pass
+        def carried(it):
+            best, bo = None, 0.0
+            for a, b, d in byk.get((it["id"].split("|")[0], it["spk"]), []):
+                o = min(b, it["b"]) - max(a, it["a"])
+                if o > bo and o >= 0.5 * min(b - a, it["b"] - it["a"]): best, bo = d, o
+            return best
+        seenk = {}
+        for iid in seen:
+            p = iid.split("|")
+            if len(p) == 4 and iid.startswith("edl:"):
+                try: seenk.setdefault((p[0], p[1]), []).append((float(p[2]), float(p[3])))
+                except ValueError: pass
         for it in items:
             d = self.R["decisions"].get(it["id"])
+            if d is None and it["group"] == "edl": d = carried(it)
+            if it["group"] == "edl" and not it.get("seen") and any(min(b, it["b"]) - max(a, it["a"]) >= 0.5 * min(b - a, it["b"] - it["a"])
+                                                                for a, b in seenk.get((it["id"].split("|")[0], it["spk"]), [])):
+                it["seen"] = True
             # a saved decision that only repeated its default then follows the current default (the detector may have
             # improved since, e.g. cough mutes now pre-ticked); one the editor changed stays as set
             if it["group"] != "user":
@@ -244,7 +278,8 @@ class Episode:
         # kept: what the EDL keeps (the Listen tab plays the edit from it, with every decision applied on top)
         return {"episode": c["episode"], "speakers": spk, "items": self.items, "kept": [[round(a, 3), round(b, 3)] for a, b in self.kept],
                 "chapters": c.get("chapters", []), "shorts": c.get("shorts", []),
-                "cold_open": c.get("cold_open_frames", []), "cold_open_options": c.get("cold_open_options", []), "show": c["show"], "saved_at": self.R.get("saved_at")}
+                "cold_open": c.get("cold_open_frames", []), "cold_open_options": c.get("cold_open_options", []), "show": c["show"], "saved_at": self.R.get("saved_at"), "rev": self.R.get("rev", 0),
+                "listen_at": self.R.get("listen_at")}
 
     def wav(self, a, b, cut=None, mute=None, solo=None):
         """Mix of both mics for [a,b]. cut=(x,y): remove that span (picture cut). mute=(x,y,spk): silence one mic there."""
@@ -276,8 +311,22 @@ class Episode:
         buf = io.BytesIO(); w = wave.open(buf, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(HSR)
         w.writeframes(x.tobytes()); w.close(); return buf.getvalue()
 
+    def set_pos(self, body):
+        with self.lock:
+            if not body.get("id"): return {"ok": False}
+            self.R["listen_at"] = {"id": body["id"], "t": float(body.get("t") or 0)}
+            p = os.path.join(self.W, "review.json"); tmp = p + ".tmp"
+            with open(tmp, "w") as f: json.dump(self.R, f, indent=1); f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, p)
+            return {"ok": True}
+
     def save(self, body):
         with self.lock:
+            # several browsers (this machine and another over Tailscale) may have the panel open: every save carries the
+            # revision the page loaded, and a page that is behind is refused instead of overwriting newer decisions
+            base = body.get("base_rev")
+            if base is not None and base != self.R.get("rev", 0):
+                return {"ok": False, "conflict": True, "rev": self.R.get("rev", 0), "saved_at": self.R.get("saved_at")}
             dec = {}
             user = [u for u in body.get("user_cuts", []) if u["b"] - u["a"] >= 0.03]
             # your own cuts are rebuilt from the body: give them their words and check again, as _items does (without
@@ -308,7 +357,8 @@ class Episode:
             seen = sorted(set(self.R.get("seen") or []) | set(body.get("seen") or []))   # items the editor visited
             for it in self.items:
                 if it["id"] in seen: it["seen"] = True
-            self.R = {"decisions": dec, "user_cuts": user, "seen": seen, "saved_at": datetime.datetime.now().isoformat(timespec="seconds")}
+            self.R = {"decisions": dec, "user_cuts": user, "seen": seen, "saved_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                      "rev": self.R.get("rev", 0) + 1, **({"listen_at": self.R["listen_at"]} if self.R.get("listen_at") else {})}
             # the panel autosaves on every action: write atomically (a crash mid-write never leaves a broken file) and
             # keep the version before it as review.prev.json
             p = os.path.join(self.W, "review.json"); tmp = p + ".tmp"
@@ -323,11 +373,27 @@ class Episode:
                 self.cfg["cold_open_frames"] = body["cold_open"]; changed.append("cold_open_frames")
             if changed: tqconfig.save(self.cfg, self.cfg_path)
             n = sum(1 for d in dec.values() if d["action"] != d["default"])
-            return {"ok": True, "saved_at": self.R["saved_at"], "decisions": len(dec), "changed_from_default": n,
+            return {"ok": True, "saved_at": self.R["saved_at"], "rev": self.R["rev"], "decisions": len(dec), "changed_from_default": n,
                     "edited": len(edits), "user_cuts": len(user), "config_changed": changed}
 
 def PAGE():   # read fresh per request (edits to review.html show on reload)
     with open(os.path.join(HERE, "review.html"), encoding="utf-8") as f: return f.read()
+
+def listen_hosts():
+    """local.json "panel_listen" -> [(address, [names])]. "tailscale" = this machine's Tailscale address and its names."""
+    out = []
+    for host in tqconfig.local().get("panel_listen") or []:
+        names = []
+        if host == "tailscale":
+            try:
+                host = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5).stdout.split()[0]
+                st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=5).stdout)
+                dns = (st.get("Self") or {}).get("DNSName", "").rstrip(".")
+                names = [n for n in (dns, dns.split(".")[0]) if n]
+            except Exception as e: print(f"panel_listen: no Tailscale address ({e})", flush=True); continue
+        out.append((host, names))
+    return out
+LISTEN = []
 
 def load_panels(ep):   # {name: {"title", "handler"}} from local.json "panels"; a panel that fails to load is skipped
     out = {}
@@ -335,7 +401,9 @@ def load_panels(ep):   # {name: {"title", "handler"}} from local.json "panels"; 
         try:
             path = os.path.expanduser(spec["module"]); sys.path.insert(0, os.path.dirname(path))
             ms = importlib.util.spec_from_file_location("panel_" + name, path); mod = importlib.util.module_from_spec(ms); ms.loader.exec_module(mod)
-            ctx = {"episode": ep.cfg.get("episode"), "config": ep.cfg_path, "work": ep.W, "media_root": tqconfig.media_root()}
+            ctx = {"episode": ep.cfg.get("episode"), "config": ep.cfg_path, "work": ep.W, "media_root": tqconfig.media_root(),
+                   "hosts": [h for addr, names in LISTEN for h in [addr, *names]]}   # extra Host names a panel may accept
+            ctx.update(spec.get("context") or {})   # per-machine extras for the panel (e.g. a feed folder), local.json "panels"
             out[name] = {"title": spec.get("title", name), "handler": mod.mount(ctx)}
         except Exception as e:
             print(f"panel {name}: not loaded ({e})", flush=True)
@@ -366,6 +434,7 @@ def handler(ep, panels=None):
                 if u.path == "/youtube": return self.send(200, json.dumps(ST.youtube(ep.cfg, q.get("target"))).encode(), "application/json")
                 if u.path == "/yt_parts": return self.send(200, json.dumps(ST.yt_parts(ep.cfg)).encode(), "application/json")
                 if u.path == "/job": return self.send(200, json.dumps(ST.JOB.state()).encode(), "application/json")
+                if u.path == "/rev": return self.send(200, json.dumps({"rev": ep.R.get("rev", 0), "saved_at": ep.R.get("saved_at")}).encode(), "application/json")
                 if u.path == "/data": return self.send(200, json.dumps(ep.data()).encode(), "application/json")
                 if u.path == "/audio":
                     a, b = float(q["a"]), float(q["b"])
@@ -386,10 +455,11 @@ def handler(ep, panels=None):
                 self.send(500, str(e).encode(), "text/plain")
         def do_POST(self):
             if self.panel("do_POST"): return
-            if self.path not in ("/save", "/settings", "/run", "/youtube", "/yt_parts"): return self.send(404, b"", "text/plain")
+            if self.path not in ("/save", "/pos", "/settings", "/run", "/youtube", "/yt_parts"): return self.send(404, b"", "text/plain")
             n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
             try:
                 if self.path == "/save": r = ep.save(body)
+                elif self.path == "/pos": r = ep.set_pos(body)
                 elif self.path == "/settings": r = ST.write(ep.cfg, body)
                 elif self.path == "/yt_parts": r = ST.yt_parts_write(ep.cfg, body)
                 elif self.path == "/youtube": r = ST.youtube(ep.cfg, body.get("target"), bool(body.get("read")))
@@ -399,21 +469,38 @@ def handler(ep, panels=None):
     return H
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--port", type=int, default=8790)
+    ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--port", type=int, default=None)
     a = ap.parse_args()
+    # One fixed address per episode, so it can be bookmarked and never has to be looked up: 8800 + the episode
+    # number (EP08 -> 8808, EP09 -> 8809). Names without a number keep 8790. --port overrides.
+    if a.port is None:
+        import re
+        m = re.search(r"(\d+)(?!.*\d)", os.path.splitext(os.path.basename(a.config))[0])
+        a.port = 8800 + int(m.group(1)) if m and int(m.group(1)) < 200 else 8790
     ep = Episode(a.config)
     print(f"{len(ep.items)} items ({sum(1 for i in ep.items if i['group']=='edl')} EDL cuts, "
           f"{sum(1 for i in ep.items if i['group']=='det')} candidates, {sum(1 for i in ep.items if i['group']=='mute')} mutes)", flush=True)
+    LISTEN[:] = listen_hosts()
     panels = load_panels(ep)
     print(f"review panel: http://127.0.0.1:{a.port}" + "".join(f"   {p['title']}: /{n}/" for n, p in panels.items()), flush=True)
     # Python sets SO_REUSEADDR, which on Windows lets a SECOND panel bind the same port while the first keeps answering
     # (a new panel started while an old one still held the port: the browser got the old episode). Bind exclusively and say so.
     class _Srv(ThreadingHTTPServer):
-        allow_reuse_address = False
+        # POSIX SO_REUSEADDR never lets two listeners share a port, it only skips TIME_WAIT: without it a restarted panel
+        # on macOS was refused for a minute after the old one stopped (EP10). Only Windows needs it off.
+        allow_reuse_address = os.name != "nt"
         def server_bind(self):
             import socket
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"): self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             super().server_bind()
     try: srv = _Srv(("127.0.0.1", a.port), handler(ep, panels))
-    except OSError: sys.exit(f"port {a.port} is taken (another review panel still running?) - stop it or pass --port {a.port + 1}")
+    except OSError: sys.exit(f"port {a.port} is taken (another review panel still running?) - stop that one first (each episode has its own port; --port overrides)")
+    # local.json "panel_listen": extra addresses, so the panel can be opened from the other machine too (e.g. ["tailscale"]:
+    # this machine's Tailscale address, reachable only inside the tailnet). Never 0.0.0.0: that opens it to every network.
+    for host, names in LISTEN:
+        name = names[0] if names else None
+        try: extra = _Srv((host, a.port), handler(ep, panels))
+        except OSError as e: print(f"panel_listen: cannot listen on {host}:{a.port} ({e})", flush=True); continue
+        threading.Thread(target=extra.serve_forever, daemon=True).start()
+        print(f"also on http://{host}:{a.port}" + (f"  (http://{name}:{a.port})" if name else ""), flush=True)
     srv.serve_forever()

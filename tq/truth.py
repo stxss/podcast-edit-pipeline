@@ -10,6 +10,8 @@ import numpy as np
 
 FPS = 30
 
+def cut_id(kind, spk, a, b): return f"{kind}|{spk}|{a:.2f}|{b:.2f}"   # review item id: review.json keys, verify.json keys
+
 def union(iv):
     iv = sorted([list(x) for x in iv]); out = []
     for a, b in iv:
@@ -45,13 +47,14 @@ def overlap(a, b, iv):
 def load(cfg, tracks_file=None, edl_file="edl.json"):
     """cfg = episode config dict. cfg["editor_truth"]: tracks (timeline dump in the work dir), intro_end (sequence time
     where the show starts on the editor's timeline), video_tracks (indexes of the reference speaker's video tracks),
-    video_offset (reference time = source time of that video + offset), audio_tracks {speaker: audio track index}."""
+    video_offset (reference time = source time of that video + offset), audio_tracks {speaker: audio track index},
+    edl (optional: the EDL file his timeline was placed from, default edl.json)."""
     import tqconfig
     SP = tqconfig.speakers(cfg)
     W = cfg["work"]
     et = cfg.get("editor_truth", {})
     S = json.load(open(os.path.join(W, tracks_file or et["tracks"])))
-    E = json.load(open(os.path.join(W, edl_file)))
+    E = json.load(open(os.path.join(W, et.get("edl", edl_file))))   # editor_truth.edl: the EDL that was placed, if edl.json was rebuilt since
     intro_end = et.get("intro_end", 0.0)
     ref_v = et["video_tracks"]
     v_off = et.get("video_offset", 0.0)

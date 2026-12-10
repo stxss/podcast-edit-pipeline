@@ -3,7 +3,7 @@
 import json, os, shutil, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); TQ = os.path.join(os.path.dirname(HERE), "tq"); sys.path.insert(0, HERE)
 import synth, invariants
-STEPS = ["build_edl", "detect", "make_plan", "fades", "tokens"]
+STEPS = ["build_edl", "detect", "make_plan", "tokens"]
 
 def run_seed(seed, keep=False, cut=None, want="violations"):
     """cut = overrides for show.json "cut" (e.g. {"edge_repair_out": 0, "edge_repair_in": 0} turns the edge repair off).

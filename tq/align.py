@@ -5,12 +5,11 @@
 #   <gpu_python from local.json> tq/align.py episodes/EPxx.json
 # Reads  <work>/<transcripts_verbatim[spk]>  (own clock), writes <work>/<spk>_tr_aligned.json (same format, own clock)
 # and points the config's transcripts / transcripts_verbatim at it (originals stay as transcripts_unaligned).
-import json, os, re, sys, wave
+import json, os, re, sys
 import numpy as np
-import torch, torchaudio
-from torchaudio.pipelines import MMS_FA as bundle
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import tqconfig
 import snap as SN
+from audio import load_pcm
 
 TAG = re.compile(r"\[(UM|UH|HMM|MM|AH|ER)\]", re.I)
 PLAIN = {"um", "uh", "umm", "uhm", "uhh", "hmm", "mm", "er", "erm", "ah"}
@@ -66,11 +65,8 @@ def tokens_from_transcript(tr):
                 out.append({"word": " " + p.strip(), "letters": letters, "s0": w["start"], "e0": w["end"]})
     return out
 
-def load_wav(path):
-    w = wave.open(path); assert w.getframerate() == 16000 and w.getnchannels() == 1
-    return np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
-
 def align_speaker(wav, units, model, tokenizer, aligner, dev, chunk_words=40, pad=1.5):
+    import torch
     sr = 16000; frame = 320 / sr   # MMS_FA emission: 20 ms per frame
     res = [None] * len(units)
     idx = [i for i, u in enumerate(units) if u["letters"]]
@@ -105,6 +101,8 @@ def align_speaker(wav, units, model, tokenizer, aligner, dev, chunk_words=40, pa
 
 def main():
     cfg_path = sys.argv[1]; cfg = tqconfig.load(cfg_path); W = cfg["work"]
+    import torch   # here, not at the top: check_render imports this file for say_number and must not pay 3 s for torch
+    from torchaudio.pipelines import MMS_FA as bundle
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     model = bundle.get_model(with_star=False).to(dev); tokenizer = bundle.get_tokenizer(); aligner = bundle.get_aligner()
     src = cfg.get("transcripts_unaligned") or cfg.get("transcripts_verbatim") or cfg["transcripts"]
@@ -113,7 +111,7 @@ def main():
         tr = json.load(open(os.path.join(W, src[spk]), encoding="utf-8"))
         units = tokens_from_transcript(tr)
         trust_src = "nemotron" in str(tr.get("model", "")).lower()
-        wav = load_wav(os.path.join(W, spk + ".wav"))
+        wav = load_pcm(os.path.join(W, spk + ".wav"))
         res = align_speaker(wav, units, model, tokenizer, aligner, dev)
         words = []; moved = []; fallback = 0
         for u, r in zip(units, res):
